@@ -1125,7 +1125,7 @@ function update(n, j){
 
   var done = st === "done" && !j.nothing && !j.preview;
   n.doneNote.hidden = !done;
-  if(done) n.doneNote.textContent = "Saved next to the original as " + j.out_name + ", with two subtitle tracks: the full movie, and only the muted lines.";
+  if(done) n.doneNote.textContent = "Saved next to the original as " + j.out_name + ", with two subtitle tracks: Full Movie, and Mute Context (only the muted lines).";
 
   var hasLines = (j.lines || []).length > 0 && (st === "done" || working);
   n.linesBox.hidden = !hasLines;

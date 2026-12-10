@@ -6,8 +6,8 @@ A Mac app that makes a family-friendly copy of a movie. It reads the movie's bui
 subtitles, finds the swear words, silences those lines in the audio, and saves a new MP4 with
 two subtitle tracks:
 
-- **Full Movie (Censored):** every subtitle line, with swear words shown as `****`
-- **Profanity Only:** only the muted lines, so you can see what was said, starred out
+- **Full Movie:** every subtitle line, with swear words shown as `****`
+- **Mute Context:** only the muted lines, so you can see what was said, starred out
 
 Everything runs on your own Mac. Nothing is uploaded, and no AI service or account is needed.
 

@@ -720,8 +720,7 @@ def main():
             "surrounding words and stars out the swear word." % len(safety_cues))
 
         lang_name = subs[sub_index]["lang"] if sub_index is not None else "eng"
-        lang_label = "" if language_name(lang_name) == "Unknown language" else language_name(lang_name) + " "
-        full_title = lang_label + "Subtitles - Full Movie (Censored)"
+        full_title = "Full Movie"
         lang_tag = iso3(lang_name)
 
         output = args.output or os.path.splitext(args.input)[0] + ".clean.mp4"
@@ -738,8 +737,8 @@ def main():
                 "-metadata:s:s:0", "title=" + full_title,
                 "-metadata:s:s:0", "handler_name=" + full_title,
                 "-metadata:s:s:0", "language=" + lang_tag, "-disposition:s:0", "default",
-                "-metadata:s:s:1", "title=Clean Cut Safety - Profanity Only",
-                "-metadata:s:s:1", "handler_name=Clean Cut Safety - Profanity Only",
+                "-metadata:s:s:1", "title=Mute Context",
+                "-metadata:s:s:1", "handler_name=Mute Context",
                 "-metadata:s:s:1", "language=" + lang_tag, "-disposition:s:1", "0"]
         vcodec = (["-c:v", "libx264", "-crf", "18", "-preset", "medium",
                    "-pix_fmt", "yuv420p"] if args.reencode else ["-c:v", "copy"])
@@ -773,7 +772,7 @@ def main():
         actual_subs = [x for x in verify if x.get("codec_type") == "subtitle"]
         if len(actual_subs) < 2:
             raise RuntimeError("Export finished but verification found fewer than two subtitle tracks.")
-        say("Done. The new file has a full censored subtitle track and a profanity-only safety track.")
+        say("Done. The new file has two subtitle tracks: Full Movie and Mute Context.")
 
 
 if __name__ == "__main__":

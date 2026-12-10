@@ -204,7 +204,7 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
     <ol class="steps">
       <li><h3>It reads the subtitles</h3><p>Clean Cut uses the English subtitles built into the movie. No subtitles, or only picture subtitles? It can listen to the movie and write its own.</p></li>
       <li><h3>It mutes each bad line</h3><p>Every line with a swear word goes silent for as long as it's on screen. The picture isn't touched, so quality stays the same.</p></li>
-      <li><h3>You get two subtitle tracks</h3><p>One for the whole movie with swear words starred out, and one with only the muted lines, so you can follow what was said.</p></li>
+      <li><h3>You get two subtitle tracks</h3><p><strong>Full Movie</strong> has every line with swear words starred out. <strong>Mute Context</strong> shows only the muted lines, so you can follow what was said.</p></li>
     </ol>
   </div>
 </section>
@@ -379,7 +379,7 @@ function finish(m, gen){
       '<div class="job-top"><h3 class="title">' + esc(m.name) + '</h3><span class="state done">Done</span></div>' +
       '<div class="reel"><div class="fill" style="width:100%"></div>' + marks + '</div>' +
       '<div class="scale"><span>0:00</span><span>' + m.lines.length + ' lines muted, ' + (m.lines.length * 3) + ' seconds of silence</span><span>' + clock(m.dur) + '</span></div>' +
-      '<p class="note">Saved next to the original as ' + esc(out) + ', with two subtitle tracks: the full movie' + (gen ? ' (made from the audio)' : '') + ', and only the muted lines.</p>' +
+      '<p class="note">Saved next to the original as ' + esc(out) + ', with two subtitle tracks: Full Movie' + (gen ? ' (made from the audio)' : '') + ', and Mute Context (only the muted lines).</p>' +
       '<details open><summary class="note" style="cursor:pointer;margin-top:14px">See the ' + m.lines.length + ' muted lines</summary><ul class="lines">' + lines + '</ul></details>' +
       '<div class="acts"><button class="btn quiet" id="again">Start over</button></div>';
   }

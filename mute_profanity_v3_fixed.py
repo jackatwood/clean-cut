@@ -1,0 +1,567 @@
+#!/usr/bin/env python3
+"""
+Clean Cut - mute swear words using the subtitles already built into a movie file.
+
+It reads the subtitle track you choose, finds every swear word (including God, Jesus and
+Christ), estimates when each one is spoken from the subtitle timing, and silences those
+moments in the audio track you choose. Nothing is transcribed and nothing goes online.
+Requires ffmpeg and ffprobe.
+
+Usage:
+    python mute_profanity_v3_fixed.py movie.mkv --list-tracks
+    python mute_profanity_v3_fixed.py movie.mkv --audio-track 0 --subtitle-track 1
+    python mute_profanity_v3_fixed.py movie.mkv               # picks English tracks for you
+    python mute_profanity_v3_fixed.py movie.mkv --dry-run
+    python mute_profanity_v3_fixed.py movie.mkv --add-words "frick,heck"
+    python mute_profanity_v3_fixed.py movie.mkv --skip-words hell,god
+
+Track numbers are zero-based within their own type: audio track 0 is the first audio
+stream, subtitle track 0 is the first subtitle stream (see --list-tracks).
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+# Subtitle timing only says roughly WHEN a word is spoken, so mute a bit early and a bit late.
+LEAD_PAD = 0.60
+TAIL_PAD = 0.50
+CUE_SLACK = 0.40   # never reach more than this far outside the subtitle line's own time span
+
+
+def _loose(word):
+    """'fuck' -> f+u+c+k+  so stretched spellings like 'fuuuck' still match."""
+    return "".join(re.escape(c) + "+" for c in word)
+
+
+def _root(word):
+    """Match the root anywhere inside a word, grabbing the whole token
+    (motherfucker, bullshitter, dipshit, goddamnit, fuckin', ...)."""
+    return r"\w*" + _loose(word) + r"\w*"
+
+
+# Each rule has a name you can pass to --skip-words.
+RULES = {
+    # roots: caught inside any compound or variation
+    "fuck": _root("fuck"),
+    "shit": _root("shit"),
+    # Avoid the well-known false positive in the place name "Scunthorpe".
+    "cunt": r"\w*(?<!s)c+u+n+t+\w*",
+    "bitch": _root("bitch"),
+    "bastard": _root("bastard"),
+    "whore": _root("whore"),
+    "slut": _root("slut"),
+    "damn": _root("damn"),
+    "dammit": _root("damit"),      # dammit / damnit / damit
+    "goddam": _root("goddam"),     # goddamn / goddammit / goddamit
+    # whole-word rules (so "class", "assassin", "cocktail", "hello" are safe)
+    "ass": r"\b(?:dumb|bad|jack|smart|kick|fat|hard|lazy|wise|half|tight|dead)?"
+           r"a+s{2,}(?:es|holes?|hats?|wipes?|faces?)?\b",
+    "arse": r"\ba+r+s+e+(?:holes?|s)?\b",
+    "dick": r"\bd+i+c+k+(?:s|head|heads|face|ish)?\b",
+    "cock": r"\bc+o+c+k+(?:s|sucker|suckers|sucking|head)?\b",
+    "pussy": r"\bp+u+s+s+(?:y|ies)\b",
+    "piss": r"\bp+i+s+s+\w*",
+    "crap": r"\bc+r+a+p+(?:s|py|ped|ping|per)?\b",
+    "hell": r"\bh+e+l+l+(?:s|a|uva|ish)?\b",
+    "douche": r"\bdouch(?:e|es|ebag|ebags|ey)\b",
+    "brit": r"\b(?:bollocks|bollocking|wank(?:er|ers|ing|ed)?|tosser|twats?|pricks?"
+            r"|bugger(?:s|ed|ing)?)\b",
+    "slurs": r"\bn+i+g{2,}(?:e+r+|a+h*)s?\b|\bf+a+g{2,}(?:o+t+|y)s?\b",
+    # God and Jesus words: every one is muted, always
+    "god": r"\bgods?\b",
+    "jesus": r"\b(?:jesus|jeezus|jeez)\b",
+    "christ": r"\bchrist\b",
+    # already-censored spellings in subtitles: f**k, sh*t, b*tch, a**hole
+    "obscured": r"(?<!\w)(?:f[*#@$%]+(?:k\w*|ing)|sh[*#@$%]+t\w*|b[*#@$%]+tch\w*"
+                r"|a[*#@$%]{2}(?:hole)?)(?!\w)",
+}
+
+TIME_RE = re.compile(
+    r"(?:(\d+):)?(\d+):(\d+)[,.](\d+)\s*-->\s*(?:(\d+):)?(\d+):(\d+)[,.](\d+)"
+)
+
+
+def say(msg):
+    print(msg, flush=True)
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, check=True, capture_output=True, text=True, **kw)
+
+
+def to_seconds(h, m, s, ms):
+    return int(h or 0) * 3600 + int(m) * 60 + int(s) + int(ms.ljust(3, "0")[:3]) / 1000
+
+
+def probe(path):
+    out = run(["ffprobe", "-v", "error", "-print_format", "json",
+               "-show_streams", path]).stdout
+    return json.loads(out)["streams"]
+
+
+def media_duration(path):
+    """Return container duration in seconds, or None if unavailable."""
+    out = run(["ffprobe", "-v", "error", "-show_format",
+               "-print_format", "json", path]).stdout
+    value = json.loads(out).get("format", {}).get("duration")
+    try:
+        duration = float(value)
+        return duration if duration > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+# --------------------------------------------------------------------------
+# Listing the tracks inside the file
+# --------------------------------------------------------------------------
+IMAGE_SUB_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub",
+                    "dvb_teletext", "pgssub", "vobsub"}
+_EN_CODES = {"en", "eng", "en-us", "en-gb", "en-ca", "en-au", "en-nz"}
+_UNKNOWN_LANG = ("", "und", "unk", "unknown", "mis", "zxx")
+
+LANGUAGES = {
+    "eng": "English", "en": "English", "spa": "Spanish", "es": "Spanish",
+    "fre": "French", "fra": "French", "fr": "French", "ger": "German", "deu": "German",
+    "de": "German", "ita": "Italian", "it": "Italian", "por": "Portuguese",
+    "pt": "Portuguese", "rus": "Russian", "ru": "Russian", "jpn": "Japanese",
+    "ja": "Japanese", "chi": "Chinese", "zho": "Chinese", "zh": "Chinese",
+    "kor": "Korean", "ko": "Korean", "ara": "Arabic", "hin": "Hindi", "dut": "Dutch",
+    "nld": "Dutch", "swe": "Swedish", "nor": "Norwegian", "dan": "Danish",
+    "fin": "Finnish", "pol": "Polish", "tur": "Turkish", "heb": "Hebrew",
+    "gre": "Greek", "ell": "Greek", "cze": "Czech", "ces": "Czech", "hun": "Hungarian",
+    "tha": "Thai", "vie": "Vietnamese", "ind": "Indonesian",
+}
+AUDIO_CODECS = {
+    "ac3": "Dolby Digital", "eac3": "Dolby Digital Plus", "dts": "DTS",
+    "truehd": "Dolby TrueHD", "aac": "AAC", "mp3": "MP3", "flac": "FLAC",
+    "opus": "Opus", "vorbis": "Vorbis", "alac": "ALAC",
+}
+SUB_CODECS = {
+    "subrip": "SRT", "srt": "SRT", "ass": "ASS", "ssa": "SSA", "webvtt": "WebVTT",
+    "mov_text": "MP4 text", "text": "Text", "hdmv_pgs_subtitle": "PGS",
+    "dvd_subtitle": "VobSub", "dvb_subtitle": "DVB", "xsub": "XSUB",
+    "dvb_teletext": "Teletext",
+}
+CHANNELS = {1: "mono", 2: "stereo", 6: "5.1", 8: "7.1"}
+
+
+def language_name(code):
+    code = (code or "").strip().lower()
+    if code in _UNKNOWN_LANG:
+        return "Unknown language"
+    return LANGUAGES.get(code.split("-")[0], code.upper())
+
+
+def iso3(code):
+    """Three-letter language tag that the MP4 muxer accepts."""
+    base = (code or "").strip().lower().split("-")[0]
+    if base in ("en", "eng"):
+        return "eng"
+    if len(base) == 3 and base.isalpha() and base not in _UNKNOWN_LANG:
+        return base
+    return "und"
+
+
+def _describe(stream, index, kind):
+    tags = stream.get("tags") or {}
+    lang = str(tags.get("language", "")).strip().lower().replace("_", "-")
+    title = str(tags.get("title", "")).strip()
+    low = title.lower()
+    disp = stream.get("disposition") or {}
+    codec = str(stream.get("codec_name", "unknown"))
+
+    english = (lang in _EN_CODES or lang.startswith("en-")
+               or bool(re.search(r"\benglish\b|\beng\b", low)))
+    forced = bool(disp.get("forced")) or "forced" in low
+    commentary = "commentary" in low or "comment" in low
+    described = ("audio description" in low or "descriptive" in low
+                 or "visually impaired" in low or bool(disp.get("visual_impaired")))
+    sdh = bool(disp.get("hearing_impaired")) or "sdh" in low or "hearing" in low
+    is_default = bool(disp.get("default"))
+
+    parts = [language_name(lang)]
+    usable = True
+    if kind == "audio":
+        name = AUDIO_CODECS.get(codec, codec.upper())
+        if codec == "dts" and stream.get("profile"):
+            name = str(stream["profile"])
+        parts.append(name)
+        channels = stream.get("channels")
+        if channels:
+            parts.append(CHANNELS.get(channels, "%s ch" % channels))
+    else:
+        parts.append(SUB_CODECS.get(codec, codec))
+        if codec in IMAGE_SUB_CODECS:
+            usable = False
+    if title:
+        parts.append('"%s"' % title)
+    if is_default:
+        parts.append("default")
+    if forced:
+        parts.append("forced")
+    if sdh:
+        parts.append("SDH")
+    if commentary:
+        parts.append("commentary")
+    if described:
+        parts.append("audio description")
+    if not usable:
+        parts.append("picture-based, can't be read")
+    return {
+        "index": index, "label": "%d. %s" % (index + 1, " \u00b7 ".join(parts)),
+        "lang": lang, "title": title, "codec": codec, "english": english,
+        "default": is_default, "forced": forced, "commentary": commentary,
+        "described": described, "sdh": sdh, "usable": usable,
+    }
+
+
+def list_tracks(streams):
+    """Return (audio_tracks, subtitle_tracks); each is a list of dicts with a zero-based
+    'index' within its own type and a human-readable 'label'."""
+    audio, subs = [], []
+    for stream in streams:
+        kind = stream.get("codec_type")
+        if kind == "audio":
+            audio.append(_describe(stream, len(audio), "audio"))
+        elif kind == "subtitle":
+            subs.append(_describe(stream, len(subs), "subtitle"))
+    return audio, subs
+
+
+def suggest_audio(audio):
+    """Best starting guess: English, not commentary, marked default. Return its index."""
+    if not audio:
+        return None
+    best = min(audio, key=lambda t: (not t["english"], t["commentary"] or t["described"],
+                                     not t["default"], t["index"]))
+    return best["index"]
+
+
+def suggest_subtitle(subs):
+    """Best starting guess among readable text tracks: English, full (not forced-only)."""
+    usable = [t for t in subs if t["usable"]]
+    if not usable:
+        return None
+    best = min(usable, key=lambda t: (not t["english"], t["forced"], t["commentary"],
+                                      t["sdh"], not t["default"], t["index"]))
+    return best["index"]
+
+
+# --------------------------------------------------------------------------
+# Subtitles
+# --------------------------------------------------------------------------
+def extract_srt(video, sub_index, dest):
+    run(["ffmpeg", "-y", "-v", "error", "-i", video,
+         "-map", "0:s:%d" % sub_index, "-c:s", "srt", dest])
+
+
+def parse_srt(path):
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        blocks = re.split(r"\n\s*\n", f.read().replace("\r\n", "\n"))
+    cues = []
+    for block in blocks:
+        lines = block.strip().split("\n")
+        for i, line in enumerate(lines):
+            m = TIME_RE.search(line)
+            if m:
+                start = to_seconds(*m.group(1, 2, 3, 4))
+                end = to_seconds(*m.group(5, 6, 7, 8))
+                text = " ".join(lines[i + 1:])
+                text = re.sub(r"<[^>]+>|\{[^}]*\}", "", text)  # strip tags / ASS overrides
+                cues.append((start, end, text))
+                break
+    return cues
+
+
+def _whole_word(words):
+    escaped = sorted((re.escape(w) for w in words), key=len, reverse=True)
+    return (r"\b(?:" + "|".join(escaped) + r")(?:s|ed|in'?|ing|er|ers)?\b")
+
+
+def build_pattern(words=None, add=(), skip=()):
+    """words: custom list that REPLACES the built-in filter (from --words).
+    add: extra words on top. skip: built-in rule names to switch off."""
+    parts = []
+    if words:
+        parts.append(_whole_word(words))
+    else:
+        parts += [r for name, r in RULES.items() if name not in skip]
+    if add:
+        parts.append(_whole_word(add))
+    if not parts:
+        sys.exit("The filter is empty: nothing to mute.")
+    return re.compile("|".join("(?:%s)" % p for p in parts), re.IGNORECASE)
+
+
+def censor(text, pattern):
+    """Replace each swear word with asterisks, keeping the rest of the line."""
+    return pattern.sub("****", text)
+
+
+# Things in a subtitle line that aren't spoken, so they shouldn't count toward timing.
+_NON_SPEECH_RE = re.compile(r"\[[^\]]*\]|\([^)]*\)|[\u266a\u266b]+|^[A-Z][A-Z0-9 .'\-]{1,24}:\s*")
+
+
+def _spoken(text):
+    return re.sub(r"\s+", " ", _NON_SPEECH_RE.sub(" ", text)).strip()
+
+
+def cue_hits(start, end, text, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD):
+    """Return (mute_start, mute_end, word) for every swear word in one subtitle line.
+
+    Subtitles give the time of the whole line, not of each word, so the moment a word is
+    spoken is estimated from where it sits in the line, then padded on both sides.
+    """
+    spoken = _spoken(text)
+    matches = list(pattern.finditer(spoken))
+    if not matches:   # e.g. the swear word was inside (parentheses): fall back to the raw text
+        spoken = re.sub(r"\s+", " ", text).strip()
+        matches = list(pattern.finditer(spoken))
+    if not matches:
+        return []
+    total = max(1, len(spoken))
+    length = max(0.1, end - start)
+    lo, hi = max(0.0, start - CUE_SLACK), end + CUE_SLACK
+    hits = []
+    for m in matches:
+        word_start = start + length * m.start() / total
+        word_end = start + length * m.end() / total
+        a = max(lo, word_start - lead_pad)
+        b = min(hi, word_end + tail_pad)
+        if b <= a:
+            a, b = max(0.0, word_start - lead_pad), word_end + tail_pad
+        hits.append((a, b, m.group(0)))
+    return hits
+
+
+def find_hits(cues, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD):
+    hits = []
+    for start, end, text in cues:
+        hits += cue_hits(start, end, text, pattern, lead_pad, tail_pad)
+    return sorted(hits)
+
+
+def fmt_ts(t):
+    ms = int(round(t * 1000))
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    sec, ms = divmod(ms, 1000)
+    return "%02d:%02d:%02d,%03d" % (h, m, sec, ms)
+
+
+def write_srt(cues, path):
+    with open(path, "w", encoding="utf-8") as f:
+        for i, (a, b, text) in enumerate(cues, 1):
+            f.write("%d\n%s --> %s\n%s\n\n" % (i, fmt_ts(a), fmt_ts(b), text))
+
+
+def merge(intervals):
+    merged = []
+    for s, e in sorted(intervals):
+        if merged and s <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+    return merged
+
+
+# --------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("input", help="input movie file")
+    ap.add_argument("-o", "--output", help="output file (default: <name>.clean.mp4)")
+    ap.add_argument("--list-tracks", action="store_true",
+                    help="show the audio and subtitle tracks in the file and exit")
+    ap.add_argument("--audio-track", type=int, default=None,
+                    help="audio track to clean (zero-based; default: best English track)")
+    ap.add_argument("--subtitle-track", type=int, default=None,
+                    help="subtitle track to read swear words from (zero-based; default: best English track)")
+    ap.add_argument("--pad", type=float, default=None,
+                    help="set the same padding before and after each muted word")
+    ap.add_argument("--lead-pad", type=float, default=LEAD_PAD,
+                    help="seconds to begin muting before each word's estimated time (default %.2f)" % LEAD_PAD)
+    ap.add_argument("--tail-pad", type=float, default=TAIL_PAD,
+                    help="seconds to keep muting after each word's estimated time (default %.2f)" % TAIL_PAD)
+    ap.add_argument("--words", help="text file of words to mute, one per line (REPLACES built-in filter)")
+    ap.add_argument("--add-words", help="extra words to mute on top of the built-in filter, comma separated")
+    ap.add_argument("--skip-words", help="built-in filter rules to switch off, comma separated. Rules: " + ", ".join(RULES))
+    ap.add_argument("--reencode", action="store_true",
+                    help="re-encode video to H.264 for max compatibility (slower)")
+    ap.add_argument("--keep-subs", action="store_true",
+                    help="also keep the original subtitle tracks (they may show uncensored words)")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="list matches and exit without encoding")
+    args = ap.parse_args()
+
+    if not os.path.isfile(args.input):
+        sys.exit("File not found: %s" % args.input)
+    if args.pad is not None:
+        if args.pad < 0:
+            sys.exit("--pad must be zero or greater.")
+        args.lead_pad = args.tail_pad = args.pad
+    if args.lead_pad < 0 or args.tail_pad < 0:
+        sys.exit("--lead-pad and --tail-pad must be zero or greater.")
+
+    words_override = None
+    if args.words:
+        with open(args.words, encoding="utf-8") as f:
+            words_override = [w.strip() for w in f if w.strip()]
+    add = [w.strip() for w in (args.add_words or "").split(",") if w.strip()]
+    skip = {w.strip().lower() for w in (args.skip_words or "").split(",") if w.strip()}
+    unknown = skip - set(RULES)
+    if unknown:
+        sys.exit("Unknown --skip-words rule(s): %s\nValid rules: %s" % (", ".join(sorted(unknown)), ", ".join(RULES)))
+    pattern = build_pattern(words_override, add, skip)
+
+    say("STAGE: Inspecting movie streams")
+    try:
+        streams = probe(args.input)
+    except subprocess.CalledProcessError as exc:
+        sys.exit("Couldn't read that file: %s" % (exc.stderr or exc).__str__().strip()[-300:])
+    audio, subs = list_tracks(streams)
+
+    if args.list_tracks:
+        say("Audio tracks:")
+        for t in audio:
+            say("  --audio-track %d     %s" % (t["index"], t["label"]))
+        say("Subtitle tracks:")
+        for t in subs:
+            say("  --subtitle-track %d  %s" % (t["index"], t["label"]))
+        return
+
+    if not audio:
+        sys.exit("No audio tracks found in this file.")
+    if not any(t["usable"] for t in subs):
+        sys.exit("This movie has no text subtitles built in, so there is nothing to read swear "
+                 "words from." if not subs else
+                 "The subtitles in this file are picture-based (PGS/VobSub), which can't be read as text.")
+
+    audio_index = args.audio_track if args.audio_track is not None else suggest_audio(audio)
+    sub_index = args.subtitle_track if args.subtitle_track is not None else suggest_subtitle(subs)
+    if not 0 <= audio_index < len(audio):
+        sys.exit("--audio-track must be between 0 and %d." % (len(audio) - 1))
+    if not 0 <= sub_index < len(subs):
+        sys.exit("--subtitle-track must be between 0 and %d." % (len(subs) - 1))
+    if not subs[sub_index]["usable"]:
+        sys.exit("Subtitle track %d is picture-based and can't be read as text. Pick another." % sub_index)
+    say("Using audio track %d: %s" % (audio_index, audio[audio_index]["label"]))
+    say("Using subtitle track %d: %s" % (sub_index, subs[sub_index]["label"]))
+
+    duration = media_duration(args.input)
+    with tempfile.TemporaryDirectory() as tmp:
+        say("STAGE: Reading the subtitle track")
+        srt_in = os.path.join(tmp, "chosen_subs.srt")
+        try:
+            extract_srt(args.input, sub_index, srt_in)
+            full_cues = parse_srt(srt_in)
+        except subprocess.CalledProcessError as exc:
+            sys.exit("Couldn't read subtitle track %d as text: %s" % (sub_index, (exc.stderr or "").strip()[-300:]))
+        if not full_cues:
+            sys.exit("Subtitle track %d has no readable lines. Pick another." % sub_index)
+
+        say("STAGE: Finding swear words")
+        hits = find_hits(full_cues, pattern, args.lead_pad, args.tail_pad)
+        say("%d subtitle lines scanned; %d mute event(s) prepared." % (len(full_cues), len(hits)))
+        for start, end, token in hits:
+            say("  %9.2f -> %9.2f  %s" % (start, end, token))
+
+        if args.dry_run or not hits:
+            if not hits:
+                say("Nothing to mute. Squeaky clean already.")
+            return
+
+        intervals = merge([(start, end) for start, end, _ in hits])
+        mute = ",".join(
+            "volume=0:enable='between(t,%.3f,%.3f)'" % (start, end) for start, end in intervals
+        )
+        graph = "[0:a:%d]%s[a0]" % (audio_index, mute)
+        graph_file = os.path.join(tmp, "filter.txt")
+        with open(graph_file, "w", encoding="utf-8") as f:
+            f.write(graph)
+
+        say("STAGE: Preparing subtitle tracks")
+        full_srt = os.path.join(tmp, "full_movie_clean_subs.srt")
+        write_srt([(a, b, censor(text, pattern)) for a, b, text in full_cues], full_srt)
+
+        # Safety track: ONLY the lines that contain a swear word, with the word starred out
+        # and the rest of the line intact.
+        safety_cues = []
+        seen = set()
+        for a, b, text in full_cues:
+            if not pattern.search(text):
+                continue
+            cue = (round(a, 2), round(b, 2), censor(text, pattern))
+            if cue not in seen:
+                seen.add(cue)
+                safety_cues.append((a, b, cue[2]))
+        context_srt = os.path.join(tmp, "profanity_only_safety_subs.srt")
+        write_srt(safety_cues, context_srt)
+        say("Safety subtitle track will contain %d line(s) with swear words; each keeps its "
+            "surrounding words and stars out the swear word." % len(safety_cues))
+
+        lang_name = subs[sub_index]["lang"]
+        lang_label = "" if language_name(lang_name) == "Unknown language" else language_name(lang_name) + " "
+        full_title = lang_label + "Subtitles - Full Movie (Censored)"
+        lang_tag = iso3(lang_name)
+
+        output = args.output or os.path.splitext(args.input)[0] + ".clean.mp4"
+        is_mp4 = output.lower().endswith((".mp4", ".m4v", ".mov"))
+        cmd = ["ffmpeg", "-y", "-i", args.input, "-i", full_srt, "-i", context_srt,
+               "-filter_complex_script", graph_file, "-map", "0:v?", "-map", "[a0]",
+               "-map", "1:0", "-map", "2:0"]
+        if args.keep_subs:
+            cmd += ["-map", "0:s?"]
+        if not is_mp4:
+            cmd += ["-map", "0:t?"]
+        sub_codec = "mov_text" if is_mp4 else "srt"
+        cmd += ["-c:s", sub_codec,
+                "-metadata:s:s:0", "title=" + full_title,
+                "-metadata:s:s:0", "handler_name=" + full_title,
+                "-metadata:s:s:0", "language=" + lang_tag, "-disposition:s:0", "default",
+                "-metadata:s:s:1", "title=Clean Cut Safety - Profanity Only",
+                "-metadata:s:s:1", "handler_name=Clean Cut Safety - Profanity Only",
+                "-metadata:s:s:1", "language=" + lang_tag, "-disposition:s:1", "0"]
+        vcodec = (["-c:v", "libx264", "-crf", "18", "-preset", "medium",
+                   "-pix_fmt", "yuv420p"] if args.reencode else ["-c:v", "copy"])
+        cmd += vcodec + ["-c:a", "aac", "-profile:a", "aac_low", "-b:a", "192k",
+                         "-ar", "48000", "-ac", "2", "-map_metadata", "0", "-map_chapters", "0"]
+        if duration is not None:
+            cmd += ["-t", "%.3f" % duration]
+        # ffmpeg progress is parsed by the UI to show movie-time progress and ETA.
+        cmd += ["-stats", output]
+
+        say("STAGE: Exporting cleaned movie and subtitle tracks")
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, bufsize=1)
+            for line in proc.stdout:
+                line = line.strip()
+                if line:
+                    say(line)
+            rc = proc.wait()
+            if rc:
+                raise subprocess.CalledProcessError(rc, cmd)
+        except subprocess.CalledProcessError:
+            try:
+                if os.path.exists(output):
+                    os.remove(output)
+            except OSError:
+                pass
+            raise
+        say("STAGE: Verifying finished export")
+        verify = probe(output)
+        actual_subs = [x for x in verify if x.get("codec_type") == "subtitle"]
+        if len(actual_subs) < 2:
+            raise RuntimeError("Export finished but verification found fewer than two subtitle tracks.")
+        say("Done. The new file has a full censored subtitle track and a profanity-only safety track.")
+
+
+if __name__ == "__main__":
+    main()

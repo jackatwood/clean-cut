@@ -2,9 +2,10 @@
 """
 Clean Cut - mute swear words using the subtitles already built into a movie file.
 
-It reads the subtitle track you choose, finds every swear word (including God, Jesus and
-Christ), estimates when each one is spoken from the subtitle timing, and silences those
-moments in the audio track you choose. Nothing is transcribed and nothing goes online.
+It reads the subtitle track you choose, finds the swear words, and silences every
+subtitle line that contains one in the audio track you choose. God, Jesus and Christ are
+muted only when used as swear words ("Oh my God!"), not when used respectfully ("God bless
+you"); see KEEP_PHRASES. Nothing is transcribed and nothing goes online.
 Requires ffmpeg and ffprobe.
 
 Usage:
@@ -14,6 +15,7 @@ Usage:
     python mute_profanity_v3_fixed.py movie.mkv --dry-run
     python mute_profanity_v3_fixed.py movie.mkv --add-words "frick,heck"
     python mute_profanity_v3_fixed.py movie.mkv --skip-words hell,god
+    python mute_profanity_v3_fixed.py movie.mkv --word-only   # mute just the words, not whole lines
 
 Track numbers are zero-based within their own type: audio track 0 is the first audio
 stream, subtitle track 0 is the first subtitle stream (see --list-tracks).
@@ -30,6 +32,9 @@ import tempfile
 LEAD_PAD = 0.60
 TAIL_PAD = 0.50
 CUE_SLACK = 0.40   # never reach more than this far outside the subtitle line's own time span
+# By default the whole subtitle line is silenced, which never misses a word.
+WHOLE_LINE = True
+LINE_PAD = 0.25    # extra seconds of silence before and after a muted line
 
 
 def _loose(word):
@@ -47,7 +52,7 @@ def _root(word):
 RULES = {
     # roots: caught inside any compound or variation
     "fuck": _root("fuck"),
-    "shit": _root("shit"),
+    "shit": r"\w*s+h+i+t+(?!ake)\w*",   # but not "shiitake"
     # Avoid the well-known false positive in the place name "Scunthorpe".
     "cunt": r"\w*(?<!s)c+u+n+t+\w*",
     "bitch": _root("bitch"),
@@ -71,14 +76,85 @@ RULES = {
     "brit": r"\b(?:bollocks|bollocking|wank(?:er|ers|ing|ed)?|tosser|twats?|pricks?"
             r"|bugger(?:s|ed|ing)?)\b",
     "slurs": r"\bn+i+g{2,}(?:e+r+|a+h*)s?\b|\bf+a+g{2,}(?:o+t+|y)s?\b",
-    # God and Jesus words: every one is muted, always
-    "god": r"\bgods?\b",
+    # God, Jesus and Christ: muted, unless the line uses them respectfully (see KEEP_PHRASES)
+    "god": r"\bgod\b",
     "jesus": r"\b(?:jesus|jeezus|jeez)\b",
     "christ": r"\bchrist\b",
     # already-censored spellings in subtitles: f**k, sh*t, b*tch, a**hole
     "obscured": r"(?<!\w)(?:f[*#@$%]+(?:k\w*|ing)|sh[*#@$%]+t\w*|b[*#@$%]+tch\w*"
                 r"|a[*#@$%]{2}(?:hole)?)(?!\w)",
 }
+
+# Rules that are muted only when used as a swear word.
+HOLY_RULES = ("god", "jesus", "christ")
+
+# Respectful uses of God, Jesus and Christ. When one of these phrases contains the word,
+# the word is NOT muted. Any use not covered here (like "Oh my God" or "Jesus!") is muted.
+# To keep another phrase, add a line here. \s+ means "one or more spaces".
+_W = r"\s+"
+KEEP_PHRASES = [
+    # God
+    r"\bgod" + _W + r"bless(?:es|ed|ing)?\b",                    # God bless you
+    r"\b(?:pray|prays|prayed|praying)" + _W + r"(?:to" + _W + r")?god\b",
+    r"\bprais(?:e|es|ed|ing)" + _W + r"god\b",
+    r"\b(?:trust|trusts|faith|believe|believes|believed|believing)" + _W + r"in" + _W + r"god\b",
+    r"\bin" + _W + r"god" + _W + r"we" + _W + r"trust\b",
+    r"\bgod" + _W + r"(?:is|was|will|has|had|loves|loved|made|created|gave|gives|says|said"
+    r"|willing|forbid|knows)\b",                                   # God is good, God willing
+    r"\bgod'?s" + _W + r"(?:love|grace|word|will|plan|mercy|name|house|children|people"
+    r"|gift|blessing|creation|kingdom)\b",
+    r"\b(?:word|son|house|love|grace|man|woman|people|kingdom|children|lamb|glory|will"
+    r"|presence|name)" + _W + r"of" + _W + r"god\b",               # Son of God
+    r"\b(?:a|the|our|your|their|his|her|one|no|false|true|almighty)" + _W + r"god\b",
+    r"\bgod" + _W + r"of\b",                                       # the God of Abraham
+    r"\bthank" + _W + r"god\b",                                    # Thank God
+    r"\bgod" + _W + r"help" + _W + r"(?:us|me|you|him|her|them)\b",  # God help us
+    # Jesus and Christ
+    r"\bjesus" + _W + r"(?:said|says|loves|loved|died|is|was|wept|saves|came|will)\b",
+    r"\bjesus" + _W + r"christ" + _W + r"(?:is|was|our|died|loves|has|will|the)\b",
+    r"\bin" + _W + r"jesus'?" + _W + r"name\b",
+    r"\b(?:trust|faith|believe|believes|believed|believing)" + _W + r"in" + _W
+    + r"(?:jesus|christ)\b",
+    r"\b(?:lord|praise|follow|follows|know|knows|pray" + _W + r"to)" + _W + r"jesus"
+    r"(?:" + _W + r"christ)?\b",
+    r"\bchrist" + _W + r"(?:is|was|our|the" + _W + r"lord|died|jesus|child|has|will)\b",
+    r"\b(?:the|in|of|body" + _W + r"of)" + _W + r"christ\b",
+    r"\bchrist'?s\b",
+]
+_KEEP_RE = re.compile("|".join("(?:%s)" % p for p in KEEP_PHRASES), re.IGNORECASE)
+_HOLY_RE = re.compile("|".join("(?:%s)" % RULES[n] for n in HOLY_RULES), re.IGNORECASE)
+
+
+class ProfanityFilter:
+    """Finds swear words in a line of text. Works like a regular expression (finditer,
+    search, sub) but skips God/Jesus/Christ when the line uses them respectfully."""
+
+    def __init__(self, pattern, check_holy):
+        self.pattern = pattern
+        self.check_holy = check_holy
+
+    def _kept(self, m, keep_spans):
+        if not self.check_holy or not _HOLY_RE.fullmatch(m.group(0)):
+            return False
+        return any(a <= m.start() and m.end() <= b for a, b in keep_spans)
+
+    def finditer(self, text):
+        keep_spans = [k.span() for k in _KEEP_RE.finditer(text)] if self.check_holy else []
+        return [m for m in self.pattern.finditer(text) if not self._kept(m, keep_spans)]
+
+    def search(self, text):
+        found = self.finditer(text)
+        return found[0] if found else None
+
+    def sub(self, repl, text):
+        out, last = [], 0
+        for m in self.finditer(text):
+            out.append(text[last:m.start()])
+            out.append(repl)
+            last = m.end()
+        out.append(text[last:])
+        return "".join(out)
+
 
 TIME_RE = re.compile(
     r"(?:(\d+):)?(\d+):(\d+)[,.](\d+)\s*-->\s*(?:(\d+):)?(\d+):(\d+)[,.](\d+)"
@@ -294,7 +370,9 @@ def build_pattern(words=None, add=(), skip=()):
         parts.append(_whole_word(add))
     if not parts:
         sys.exit("The filter is empty: nothing to mute.")
-    return re.compile("|".join("(?:%s)" % p for p in parts), re.IGNORECASE)
+    compiled = re.compile("|".join("(?:%s)" % p for p in parts), re.IGNORECASE)
+    check_holy = not words and any(n not in skip for n in HOLY_RULES)
+    return ProfanityFilter(compiled, check_holy)
 
 
 def censor(text, pattern):
@@ -310,10 +388,12 @@ def _spoken(text):
     return re.sub(r"\s+", " ", _NON_SPEECH_RE.sub(" ", text)).strip()
 
 
-def cue_hits(start, end, text, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD):
-    """Return (mute_start, mute_end, word) for every swear word in one subtitle line.
+def cue_hits(start, end, text, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD,
+             whole_line=WHOLE_LINE):
+    """Return (mute_start, mute_end, word) for the swear words in one subtitle line.
 
-    Subtitles give the time of the whole line, not of each word, so the moment a word is
+    whole_line (the default): silence the entire time the line is on screen, plus LINE_PAD
+    on each side, and return one entry for the line. Otherwise the moment each word is
     spoken is estimated from where it sits in the line, then padded on both sides.
     """
     spoken = _spoken(text)
@@ -323,6 +403,9 @@ def cue_hits(start, end, text, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD):
         matches = list(pattern.finditer(spoken))
     if not matches:
         return []
+    if whole_line:
+        words = ", ".join(m.group(0) for m in matches)
+        return [(max(0.0, start - LINE_PAD), end + LINE_PAD, words)]
     total = max(1, len(spoken))
     length = max(0.1, end - start)
     lo, hi = max(0.0, start - CUE_SLACK), end + CUE_SLACK
@@ -338,10 +421,10 @@ def cue_hits(start, end, text, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD):
     return hits
 
 
-def find_hits(cues, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD):
+def find_hits(cues, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD, whole_line=WHOLE_LINE):
     hits = []
     for start, end, text in cues:
-        hits += cue_hits(start, end, text, pattern, lead_pad, tail_pad)
+        hits += cue_hits(start, end, text, pattern, lead_pad, tail_pad, whole_line)
     return sorted(hits)
 
 
@@ -389,6 +472,8 @@ def main():
                     help="seconds to begin muting before each word's estimated time (default %.2f)" % LEAD_PAD)
     ap.add_argument("--tail-pad", type=float, default=TAIL_PAD,
                     help="seconds to keep muting after each word's estimated time (default %.2f)" % TAIL_PAD)
+    ap.add_argument("--word-only", action="store_true",
+                    help="mute around each swear word's estimated time instead of the whole subtitle line")
     ap.add_argument("--words", help="text file of words to mute, one per line (REPLACES built-in filter)")
     ap.add_argument("--add-words", help="extra words to mute on top of the built-in filter, comma separated")
     ap.add_argument("--skip-words", help="built-in filter rules to switch off, comma separated. Rules: " + ", ".join(RULES))
@@ -467,7 +552,8 @@ def main():
             sys.exit("Subtitle track %d has no readable lines. Pick another." % sub_index)
 
         say("STAGE: Finding swear words")
-        hits = find_hits(full_cues, pattern, args.lead_pad, args.tail_pad)
+        hits = find_hits(full_cues, pattern, args.lead_pad, args.tail_pad,
+                         whole_line=not args.word_only)
         say("%d subtitle lines scanned; %d mute event(s) prepared." % (len(full_cues), len(hits)))
         for start, end, token in hits:
             say("  %9.2f -> %9.2f  %s" % (start, end, token))

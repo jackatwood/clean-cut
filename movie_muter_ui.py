@@ -36,7 +36,7 @@ APP_DIR = os.environ.get("MOVIE_MUTER_HOME") or os.path.expanduser(
 STATE_FILE = os.path.join(APP_DIR, "server.json")
 LEAD_PAD = 0.60  # subtitle timing only says roughly when a word is spoken,
 TAIL_PAD = 0.50  # so mute a little early and a little late
-VERSION = "5.1"
+VERSION = "5.2"
 
 DEFAULT_OPTS = {"preview": False}
 ACTIVE = ("probing", "queued", "scanning", "encoding")   # working right now
@@ -101,7 +101,9 @@ class Job(object):
         self.lines = []      # [start, censored subtitle line] for each muted line
         self.duration = 0.0
         self.generate = False   # True: make subtitles from the audio with whisper.cpp
-        self.srt_path = None
+        self.srt_path = None    # subtitles from the internet or made from the audio
+        self.english_track = None   # best English text track inside the movie, if any
+        self.fallback = ""
         self.gen_percent = None
         self.out_path = None
         self.error = ""
@@ -145,6 +147,7 @@ class Job(object):
             "nothing": self.nothing,
             "track": self.track_desc,
             "sub_note": self.sub_note,
+            "fallback": self.fallback,
             "stage": self.stage,
             "audio_options": self.audio_options,
             "sub_options": self.sub_options,
@@ -219,19 +222,26 @@ def inspect_job(job):
         if not audio:
             return fail(job, "This file has no audio track, so there's nothing to mute.")
         job.audio_options = [{"i": t["index"], "label": t["label"]} for t in audio]
-        job.sub_options = [{"i": t["index"], "label": t["label"], "usable": t["usable"]}
-                           for t in subs]
-        # Always offer to make subtitles from the audio. It's the only choice when the movie
-        # has no subtitles, or only picture subtitles that can't be read as text.
+        # Automatic (the default): 1st the internet, 2nd English subtitles inside the movie,
+        # 3rd subtitles made from the audio. Each one can also be picked on its own.
+        job.sub_options = [{"i": -2, "label": "Automatic (best available)", "usable": True},
+                           {"i": -3, "label": "Download from the internet", "usable": True}]
+        job.sub_options += [{"i": t["index"], "label": "Built in: " + re.sub(r"^\d+\.\s*", "", t["label"]), "usable": t["usable"]}
+                            for t in subs]
         job.sub_options.append({"i": -1, "label": "Make subtitles from the audio", "usable": True})
         job.audio_default = c.suggest_audio(audio)
-        default_sub = c.suggest_subtitle(subs)
-        job.sub_default = -1 if default_sub is None else default_sub
-        if not subs:
-            job.sub_note = "This movie has no subtitles built in, so Clean Cut will make them from the audio."
-        elif default_sub is None:
-            job.sub_note = ("This movie's subtitles are pictures, which can't be read as text, "
-                            "so Clean Cut will make subtitles from the audio.")
+        job.sub_default = -2
+        job.english_track = c.english_track(subs)
+        if job.english_track is not None:
+            job.fallback = "the English subtitles built into the movie"
+        else:
+            job.fallback = "subtitles made from the audio"
+            if not subs:
+                job.sub_note = "This movie has no subtitles built in."
+            elif c.suggest_subtitle(subs) is None:
+                job.sub_note = "This movie's built-in subtitles are pictures, which can't be read as text."
+            else:
+                job.sub_note = "This movie has no English subtitles built in."
     except Exception as exc:
         return fail(job, "Something unexpected happened.", "%s: %s" % (type(exc).__name__, exc))
     with LOCK:
@@ -258,14 +268,18 @@ def start_job(job, audio, sub):
             return "That subtitle track is picture-based and can't be read. Pick another one."
         if sub == -1 and not core().find_whisper():
             return core().WHISPER_MISSING
+        if sub == -3 and not core().opensubtitles_key():
+            return "Add your OpenSubtitles key first (under the drop area), or pick Automatic."
         job.generate = (sub == -1)
 
         def plain(label):
-            return re.sub(r"^\d+\.\s*", "", label)
+            return re.sub(r"^(Built in: )?\d*\.?\s*", "", label)
         job.audio_track, job.sub_track = audio, sub
         if job.generate:
             job.track_desc = "audio track %d (%s) and subtitles made from the audio" % (
                 audio + 1, plain(a[0]["label"]))
+        elif sub < 0:
+            job.track_desc = "audio track %d (%s)" % (audio + 1, plain(a[0]["label"]))
         else:
             job.track_desc = "audio track %d (%s) and subtitle track %d (%s)" % (
                 audio + 1, plain(a[0]["label"]), sub + 1, plain(s[0]["label"]))
@@ -310,19 +324,65 @@ def make_subtitles(job, c):
         job.gen_percent = None
 
 
+def get_online_subtitles(job, c):
+    """Download subtitles for this movie and line them up with its sound (kept for next time).
+    Returns '' on success or the reason it didn't work."""
+    path = c.online_srt_path(job.path)
+    if not os.path.isfile(path):
+        def progress(step, text):
+            job.stage = text
+        try:
+            info = c.fetch_online_srt(job.path, job.audio_track, path, progress)
+        except Exception as exc:
+            return str(exc)
+        moved = info["offset"] or info["rate"] != 1.0
+        job.sub_note = "Subtitles downloaded from OpenSubtitles%s." % (
+            " and re-timed to fit this copy of the movie" if moved else "")
+    job.srt_path = path
+    job.track_desc += " and subtitles from the internet"
+    return ""
+
+
+def choose_subtitles(job, c):
+    """Automatic: 1st the internet, 2nd English subtitles in the movie, 3rd made from the audio."""
+    mode = job.sub_track
+    if mode == -1:
+        return make_subtitles(job, c)
+    if mode >= 0:
+        return
+    why = get_online_subtitles(job, c)
+    if not why:
+        return
+    if mode == -3:
+        raise UserError("Couldn't get subtitles from the internet.", why)
+    if job.english_track is not None:
+        job.sub_track = job.english_track
+        job.track_desc += " and the movie's own English subtitles"
+        job.sub_note = "Internet subtitles weren't used: " + why
+        return
+    if not c.find_whisper():
+        raise UserError("No subtitles to work from.",
+                        "Internet: %s\nBuilt in: none in English that can be read as text.\n"
+                        "From the audio: needs whisper.cpp. Open Terminal and run:  brew install whisper-cpp"
+                        % why)
+    job.generate = True
+    job.track_desc += " and subtitles made from the audio"
+    job.sub_note = "Internet subtitles weren't used: " + why
+    make_subtitles(job, c)
+
+
 def scan(job):
-    """Read the chosen subtitle track and find every swear word in it."""
+    """Get the subtitles and find every swear word in them."""
     c = core()
-    if job.generate:
-        make_subtitles(job, c)
-        if job.cancel_requested:
-            return
-    job.stage = "Reading the subtitle track"
+    choose_subtitles(job, c)
+    if job.cancel_requested:
+        return
+    job.stage = "Reading the subtitles"
     job.percent = 2.0
     with tempfile.TemporaryDirectory() as tmp:
-        srt = job.srt_path if job.generate else os.path.join(tmp, "subs.srt")
+        srt = job.srt_path or os.path.join(tmp, "subs.srt")
         try:
-            if not job.generate:
+            if not job.srt_path:
                 c.extract_srt(job.path, job.sub_track, srt)
             cues = c.parse_srt(srt)
         except subprocess.CalledProcessError as exc:
@@ -389,7 +449,7 @@ def encode(job):
     job.out_path = out
     cmd = [sys.executable, CORE_PATH, job.path, "--audio-track", str(job.audio_track),
            "--lead-pad", str(LEAD_PAD), "--tail-pad", str(TAIL_PAD)]
-    cmd += ["--srt", job.srt_path] if job.generate else ["--subtitle-track", str(job.sub_track)]
+    cmd += ["--srt", job.srt_path] if job.srt_path else ["--subtitle-track", str(job.sub_track)]
     job.status = "encoding"
     job.stage = "Starting export and preparing subtitle tracks"
     job.percent = 5.0
@@ -649,6 +709,7 @@ class Handler(BaseHTTPRequestHandler):
                 "jobs": jobs,
                 "ffmpeg_ok": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
                 "whisper_ok": bool(core().find_whisper()) if os.path.isfile(CORE_PATH) else False,
+                "online_ok": bool(core().opensubtitles_key()) if os.path.isfile(CORE_PATH) else False,
                 "client_idle": idle,
                 "defaults": LAST_OPTS[0],
                 "version": VERSION,
@@ -685,6 +746,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/add":
             added = add_jobs(body.get("paths") or [], LAST_OPTS[0])
             return self._json({"added": len(added)})
+        if path == "/api/key":
+            key = str(body.get("key") or "").strip()
+            c = core()
+            if key:
+                try:
+                    c.check_key(key)
+                except RuntimeError as exc:
+                    return self._json({"ok": False, "error": str(exc)})
+            c.save_setting("opensubtitles_key", key)
+            return self._json({"ok": True})
         if path == "/api/start":
             err = start_job(find_job(body.get("id")), body.get("audio"), body.get("sub"))
             return self._json({"ok": not err, "error": err})
@@ -913,6 +984,16 @@ select{appearance:none;width:100%;background:var(--screen) url("data:image/svg+x
 .acts{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
 .acts:empty{display:none}
 .foot{margin-top:44px;color:var(--dim);font-size:13px}
+.keybox{margin-top:36px;padding:18px 20px;border:1px solid var(--rule);border-radius:14px;background:var(--screen)}
+.keyhead{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.keyhead span{font-size:12.5px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;color:var(--dim)}
+.keyhead span.on{color:var(--caption)}
+.keytext{margin:8px 0 0;color:var(--dim);font-size:14px;line-height:1.5}
+.keytext a{color:var(--ink)}
+.keyform{display:flex;gap:10px;margin-top:12px}
+.keyform input{flex:1;min-width:0;background:var(--night);border:1px solid var(--rule);border-radius:10px;padding:10px 12px;color:var(--ink);font:inherit}
+.keyform input:focus{outline:2px solid var(--cut);outline-offset:1px}
+#keyChange{margin-top:10px}
 
 .toast{position:fixed;left:50%;bottom:24px;translate:-50% 20px;opacity:0;pointer-events:none;background:var(--ink);color:var(--night);
   padding:10px 18px;border-radius:999px;font-weight:600;transition:opacity .2s, translate .2s;max-width:90vw}
@@ -936,14 +1017,24 @@ select{appearance:none;width:100%;background:var(--screen) url("data:image/svg+x
   <section class="screen" id="drop" aria-label="Drop a movie here">
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>
     <p class="sub" id="dropTitle">Drop a movie here</p>
-    <p class="sub-2">MP4 or MKV. No subtitles? Clean Cut can make them. Your original file is never changed.</p>
+    <p class="sub-2">MP4 or MKV. Subtitles come from the internet, the movie itself, or are made from the audio. Your original file is never changed.</p>
     <button class="btn" id="choose">Choose a movie</button>
   </section>
 
   <div class="head" id="listHead" hidden><h2>Your movies</h2><button class="link" id="clear">Clear finished</button></div>
   <section id="jobs"></section>
 
-  <p class="foot">Runs on your Mac. Nothing is uploaded.</p>
+  <section class="keybox" id="keybox">
+    <div class="keyhead"><b>Subtitles from the internet</b> <span id="keyState"></span></div>
+    <p class="keytext" id="keyText"></p>
+    <form class="keyform" id="keyForm" hidden>
+      <input id="keyInput" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your OpenSubtitles API key">
+      <button class="btn blue" type="submit">Save</button>
+    </form>
+    <button class="link" id="keyChange" hidden>Change key</button>
+  </section>
+
+  <p class="foot">Runs on your Mac. Your movie is never uploaded; only its name and fingerprint are used to look up subtitles.</p>
 </main>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script>
@@ -956,7 +1047,7 @@ function api(path, body){
   return fetch(path, o).then(function(r){ if(!r.ok) throw new Error("http " + r.status); return r.json(); });
 }
 var opts = {preview:false};
-var WHISPER_OK = true;
+var WHISPER_OK = true, ONLINE_OK = false;
 
 function pad(n){ return (n < 10 ? "0" : "") + n; }
 function clock(s){ s = Math.max(0, Math.round(s)); var h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = s%60;
@@ -1033,13 +1124,21 @@ function buildPicker(n, j){
   var hint = document.createElement("p"); hint.className = "note gen-hint"; n.pick.appendChild(hint);
   var sel = n.pick.querySelector(".pick-sub");
   function showHint(){
-    var gen = sel.value === "-1";
-    hint.hidden = !gen && !j.sub_note;
-    if(gen){
-      hint.textContent = (j.sub_note ? j.sub_note + " " : "Clean Cut will listen to the movie and write its own subtitles. ") +
-        "This runs on your Mac and can take a while for a full movie. The first time, it downloads a speech model (about 490 MB)." +
+    var v = sel.value, t = "";
+    var gen = "Making subtitles runs on your Mac and can take a while for a full movie. The first time, it downloads a speech model (about 490 MB)." +
         (WHISPER_OK ? "" : " It needs whisper.cpp first: open Terminal and run brew install whisper-cpp.");
-    }else hint.textContent = j.sub_note || "";
+    if(v === "-2"){
+      t = (j.sub_note ? j.sub_note + " " : "") + (ONLINE_OK
+        ? "Clean Cut gets subtitles from the internet first and checks they fit this movie. If none fit, it uses " + j.fallback + "."
+        : "No OpenSubtitles key yet, so Clean Cut will use " + j.fallback + ". Add a key below to get subtitles from the internet first.");
+      if(j.fallback.indexOf("audio") !== -1) t += " " + gen;
+    }else if(v === "-3"){
+      t = ONLINE_OK ? "Clean Cut downloads English subtitles from OpenSubtitles and lines them up with this movie's sound."
+        : "Add your OpenSubtitles key below first.";
+    }else if(v === "-1"){
+      t = "Clean Cut will listen to the movie and write its own subtitles. " + gen;
+    }
+    hint.hidden = !t; hint.textContent = t;
   }
   sel.addEventListener("change", showHint); showHint();
 }
@@ -1141,9 +1240,33 @@ function update(n, j){
   if(n.lastStatus !== st){ n.lastStatus = st; setActions(n, j); }
 }
 
+var keyDrawn = false;
+function drawKey(){
+  keyDrawn = true;
+  $("#keyState").textContent = ONLINE_OK ? "On" : "Off";
+  $("#keyState").className = ONLINE_OK ? "on" : "";
+  $("#keyText").innerHTML = ONLINE_OK
+    ? "Clean Cut looks for subtitles on OpenSubtitles first, then uses the movie&rsquo;s own, then makes them from the audio."
+    : "Clean Cut can download subtitles first, so it works even on movies with no subtitles. Make a free account at OpenSubtitles, then get a key at <b>opensubtitles.com/consumers</b> and paste it here.";
+  $("#keyForm").hidden = ONLINE_OK; $("#keyChange").hidden = !ONLINE_OK;
+}
+$("#keyChange").addEventListener("click", function(){ $("#keyForm").hidden = false; $("#keyChange").hidden = true; $("#keyInput").focus(); });
+$("#keyForm").addEventListener("submit", function(e){
+  e.preventDefault();
+  var b = this.querySelector("button"), sent = $("#keyInput").value.trim();
+  if(!sent){ toast("Paste your key first.", true); return; }
+  b.disabled = true; b.textContent = "Checking";
+  api("/api/key", {key: sent}).then(function(r){
+    b.disabled = false; b.textContent = "Save";
+    if(r.ok){ $("#keyInput").value = ""; ONLINE_OK = true; toast("Key saved. Internet subtitles are on."); drawKey(); }
+    else toast(r.error || "That key didn't work.", true);
+  }).catch(function(){ b.disabled = false; b.textContent = "Save"; toast("Couldn't save the key.", true); });
+});
+
 function render(state){
   $("#ffbanner").hidden = state.ffmpeg_ok;
   WHISPER_OK = state.whisper_ok !== false;
+  if(ONLINE_OK !== !!state.online_ok || !keyDrawn){ ONLINE_OK = !!state.online_ok; drawKey(); }
   var jobsEl = $("#jobs"), ids = {};
   state.jobs.forEach(function(j){
     ids[j.id] = true;

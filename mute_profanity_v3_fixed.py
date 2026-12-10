@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """
-Clean Cut - mute swear words using the subtitles already built into a movie file.
+Clean Cut - mute swear words in a movie using its subtitles.
 
-It reads the subtitle track you choose, finds the swear words, and silences every
-subtitle line that contains one in the audio track you choose. God, Jesus and Christ are
-muted only when used as swear words ("Oh my God!"), not when used respectfully ("God bless
-you"); see KEEP_PHRASES. Nothing is transcribed and nothing goes online.
+Where the subtitles come from, in order:
+  1. The internet (OpenSubtitles.com, with your free API key), checked against the movie's
+     sound and lined up so the timing fits this exact file.
+  2. English text subtitles already built into the movie.
+  3. Subtitles made from the audio on this Mac with whisper.cpp.
+It finds the swear words and silences every subtitle line that contains one. God, Jesus
+and Christ are muted only when used as swear words ("Oh my God!"), not when used
+respectfully ("God bless you"); see KEEP_PHRASES.
 Requires ffmpeg and ffprobe.
 
 Usage:
@@ -16,7 +20,9 @@ Usage:
     python mute_profanity_v3_fixed.py movie.mkv --add-words "frick,heck"
     python mute_profanity_v3_fixed.py movie.mkv --skip-words hell,god
     python mute_profanity_v3_fixed.py movie.mkv --word-only   # mute just the words, not whole lines
-    python mute_profanity_v3_fixed.py movie.mkv --generate-subs  # no usable subtitles: make them from the audio
+    python mute_profanity_v3_fixed.py --opensubtitles-key YOURKEY   # save your key once
+    python mute_profanity_v3_fixed.py movie.mkv --no-online      # skip the internet
+    python mute_profanity_v3_fixed.py movie.mkv --generate-subs  # make subtitles from the audio
     python mute_profanity_v3_fixed.py movie.mkv --srt movie.srt  # use a subtitle file instead of a built-in track
 
 Track numbers are zero-based within their own type: audio track 0 is the first audio
@@ -31,6 +37,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 
 # Subtitle timing only says roughly WHEN a word is spoken, so mute a bit early and a bit late.
@@ -335,6 +342,15 @@ def suggest_subtitle(subs):
 # --------------------------------------------------------------------------
 # Subtitles
 # --------------------------------------------------------------------------
+def english_track(subs):
+    """The best English text subtitle track inside the movie, or None."""
+    usable = [t for t in subs if t["usable"] and t["english"]]
+    if not usable:
+        return None
+    return min(usable, key=lambda t: (t["forced"], t["commentary"], t["sdh"],
+                                      not t["default"], t["index"]))["index"]
+
+
 def extract_srt(video, sub_index, dest):
     run(["ffmpeg", "-y", "-v", "error", "-i", video,
          "-map", "0:s:%d" % sub_index, "-c:s", "srt", dest])
@@ -432,6 +448,293 @@ def generate_srt(video, audio_index, dest, progress=None, on_proc=None):
         os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
         shutil.copyfile(base + ".srt", dest)
     return dest
+
+
+# --------------------------------------------------------------------------
+# Downloading subtitles from the internet (first choice)
+# Uses the official OpenSubtitles.com service. It needs a free API key, which the
+# person pastes in once (it's kept in Clean Cut's folder, never in this code).
+# Subtitles that match the exact movie file are tried first. Every download is
+# checked against the movie's sound so subtitles from a different release (shifted,
+# or at a different frame rate) are lined up, or thrown out if they don't fit.
+# --------------------------------------------------------------------------
+OS_API = "https://api.opensubtitles.com/api/v1"
+OS_AGENT = "CleanCut v1.5"
+SETTINGS_PATH = os.path.join(CLEANCUT_HOME, "settings.json")
+OS_KEY_MISSING = ("No OpenSubtitles key yet, so subtitles can't be downloaded. Get a free key at "
+                  "opensubtitles.com/consumers and paste it into Clean Cut.")
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_setting(name, value):
+    data = load_settings()
+    if value:
+        data[name] = value
+    else:
+        data.pop(name, None)
+    os.makedirs(CLEANCUT_HOME, exist_ok=True)
+    tmp = SETTINGS_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, SETTINGS_PATH)
+
+
+def opensubtitles_key():
+    return (os.environ.get("OPENSUBTITLES_API_KEY") or load_settings().get("opensubtitles_key") or "").strip()
+
+
+def movie_hash(path):
+    """The OpenSubtitles file fingerprint: file size plus the first and last 64 KB."""
+    import struct
+    size = os.path.getsize(path)
+    if size < 131072:
+        raise ValueError("file too small")
+    h = size
+    with open(path, "rb") as f:
+        for where in (0, size - 65536):
+            f.seek(where)
+            for (n,) in struct.iter_unpack("<Q", f.read(65536)):
+                h = (h + n) & 0xFFFFFFFFFFFFFFFF
+    return "%016x" % h
+
+
+def guess_title(video):
+    """Movie name and year from the file name, e.g. 'The.Prestige.2006.1080p.mp4'."""
+    name = os.path.splitext(os.path.basename(video))[0]
+    name = re.sub(r"\.clean$", "", name, flags=re.I)
+    name = re.sub(r"[._]+", " ", name)
+    year = None
+    m = re.search(r"[\(\[ ]((?:19|20)\d\d)(?:[\)\] ]|$)", " " + name)
+    if m:
+        year = int(m.group(1))
+        name = name[:max(0, m.start() - 1)]
+    name = re.split(r"\b(?:1080p|2160p|720p|480p|4k|bluray|blu ray|brrip|bdrip|web ?dl|webrip|"
+                    r"hdrip|dvdrip|x264|x265|h264|hevc|remux|extended|unrated)\b", name, flags=re.I)[0]
+    return re.sub(r"[\s\-\[\(]+$", "", name).strip(), year
+
+
+def _os_request(path, key, params=None, body=None):
+    import urllib.parse
+    url = OS_API + path + ("?" + urllib.parse.urlencode(sorted(params.items())) if params else "")
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, headers={
+        "Api-Key": key, "User-Agent": OS_AGENT, "Accept": "application/json",
+        "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise RuntimeError("OpenSubtitles didn't accept the key. Check it was pasted correctly.")
+        if exc.code == 406 or exc.code == 429:
+            raise RuntimeError("OpenSubtitles' daily download limit was reached. Try again tomorrow.")
+        raise RuntimeError("OpenSubtitles had a problem (error %d)." % exc.code)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise RuntimeError("Couldn't reach OpenSubtitles. Check your internet connection. (%s)" % exc)
+
+
+def check_key(key):
+    """Raise RuntimeError if OpenSubtitles turns this key down. (Asks for a file that
+    doesn't exist, which uses up no downloads.)"""
+    try:
+        _os_request("/download", key, body={"file_id": 0})
+    except RuntimeError as exc:
+        if "key" in str(exc):
+            raise
+
+
+def search_online(video, key):
+    """English subtitle files for this movie, best first: exact file matches, then by title."""
+    found, seen = [], set()
+
+    def add(results):
+        for item in results.get("data") or []:
+            a = item.get("attributes") or {}
+            if (a.get("language") or "").lower() not in ("en", "eng"):
+                continue
+            for fobj in a.get("files") or []:
+                fid = fobj.get("file_id")
+                if fid and fid not in seen:
+                    seen.add(fid)
+                    found.append({"file_id": fid, "exact": bool(a.get("moviehash_match")),
+                                  "release": a.get("release") or fobj.get("file_name") or "",
+                                  "downloads": a.get("download_count") or 0,
+                                  "hearing_impaired": bool(a.get("hearing_impaired"))})
+    try:
+        add(_os_request("/subtitles", key, {"moviehash": movie_hash(video), "languages": "en"}))
+    except ValueError:
+        pass
+    title, year = guess_title(video)
+    if title:
+        params = {"query": title.lower(), "languages": "en"}
+        if year:
+            params["year"] = year
+        add(_os_request("/subtitles", key, params))
+    found.sort(key=lambda s: (not s["exact"], -s["downloads"]))
+    return found
+
+
+def download_online(file_id, key, dest):
+    info = _os_request("/download", key, body={"file_id": file_id, "sub_format": "srt"})
+    link = info.get("link")
+    if not link:
+        raise RuntimeError(info.get("message") or "OpenSubtitles gave no download link.")
+    with urllib.request.urlopen(urllib.request.Request(link, headers={"User-Agent": OS_AGENT}),
+                                timeout=60) as r:
+        raw = r.read()
+    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    with open(dest, "w", encoding="utf-8") as f:
+        f.write(text)
+    return dest
+
+
+# ---- lining subtitles up with the movie's sound --------------------------
+SYNC_STEP = 0.1                     # seconds per frame
+SYNC_RANGE = 90.0                   # look this far either way for the right offset
+SYNC_RATES = (1.0, 25 / 23.976, 23.976 / 25, 24 / 23.976, 23.976 / 24, 25 / 24, 24 / 25)
+
+
+def speech_frames(video, audio_index):
+    """Bitmask (one bit per 0.1 s) of the moments the voice band is louder than usual."""
+    proc = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", video, "-map", "0:a:%d" % audio_index, "-vn", "-ac", "1",
+         "-ar", "16000", "-af", "highpass=f=250,lowpass=f=3500,asetnsamples=n=1600,"
+         "astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-",
+         "-f", "null", "-"], capture_output=True, text=True, errors="replace", check=True)
+    levels = []
+    for line in proc.stdout.splitlines():
+        if line.startswith("lavfi.astats.Overall.RMS_level="):
+            v = line.split("=", 1)[1]
+            levels.append(-120.0 if v in ("-inf", "inf", "nan") else float(v))
+    if not levels:
+        raise RuntimeError("Couldn't read the movie's sound.")
+    cut = sorted(levels)[int(len(levels) * 0.5)]
+    mask = 0
+    for i, v in enumerate(levels):
+        if v > cut:
+            mask |= 1 << i
+    return mask, len(levels)
+
+
+def _cue_mask(cues, rate, frames):
+    mask = 0
+    for a, b, text in cues:
+        if not _spoken(text).strip():
+            continue
+        i, j = int(a * rate / SYNC_STEP), int(b * rate / SYNC_STEP)
+        if j > i:
+            mask |= ((1 << (j - i)) - 1) << max(i, 0)
+    return mask & ((1 << frames) - 1) if frames else mask
+
+
+def _popcount(n):
+    return n.bit_count() if hasattr(n, "bit_count") else bin(n).count("1")
+
+
+def _best_shift(speech, cue_mask, frames, limit):
+    """Try every shift; return (best shift in frames, how far above normal it stands)."""
+    full = (1 << frames) - 1
+    scores = []
+    for s in range(-limit, limit + 1):
+        shifted = (cue_mask << s if s >= 0 else cue_mask >> -s) & full
+        scores.append((_popcount(shifted & speech), s))
+    vals = [v for v, _ in scores]
+    mean = sum(vals) / len(vals)
+    sd = (sum((v - mean) ** 2 for v in vals) / len(vals)) ** 0.5 or 1.0
+    best, shift = max(scores)
+    return shift, (best - mean) / sd
+
+
+def sync_cues(cues, speech, frames):
+    """Find the rate and offset that line the subtitles up with the speech.
+    Returns (rate, offset_seconds, confidence) or None if nothing fits well."""
+    limit = int(SYNC_RANGE / SYNC_STEP)
+    results = []
+    for rate in SYNC_RATES:
+        shift, z = _best_shift(speech, _cue_mask(cues, rate, frames), frames, limit)
+        results.append((z, rate, shift))
+    z, rate, shift = max(results)
+    if z < 6.0:
+        return None
+    # The two halves of the movie must agree, or this is a different cut of the film.
+    half = frames // 2
+    lo = (1 << half) - 1
+    first = [c for c in cues if c[1] * rate < half * SYNC_STEP]
+    second = [c for c in cues if c[0] * rate >= half * SYNC_STEP]
+    if len(first) > 20 and len(second) > 20:
+        m = _cue_mask(cues, rate, frames)
+        s1, _ = _best_shift(speech & lo, m & lo, frames, limit)
+        s2, _ = _best_shift(speech & ~lo, m & ~lo & ((1 << frames) - 1), frames, limit)
+        if abs(s1 - s2) * SYNC_STEP > 1.0:
+            return None
+    return rate, shift * SYNC_STEP, z
+
+
+def online_srt_path(video):
+    return generated_srt_path(video).replace(os.sep + "generated_subs" + os.sep,
+                                             os.sep + "online_subs" + os.sep)
+
+
+def fetch_online_srt(video, audio_index, dest, progress=None, key=None):
+    """Download English subtitles for this movie, check they fit its sound, and save them
+    (lined up) to dest. Raises RuntimeError with a plain reason if none fit."""
+    key = key or opensubtitles_key()
+    if not key:
+        raise RuntimeError(OS_KEY_MISSING)
+    if progress:
+        progress("search", "Looking for subtitles online")
+    found = search_online(video, key)
+    if not found:
+        raise RuntimeError("OpenSubtitles has no English subtitles for this movie.")
+    if progress:
+        progress("listen", "Listening to the movie to check the subtitles' timing")
+    speech, frames = speech_frames(video, audio_index)
+    reasons = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for n, cand in enumerate(found[:3]):
+            if progress:
+                progress("check", "Checking downloaded subtitles %d of %d" % (n + 1, min(3, len(found))))
+            path = os.path.join(tmp, "%d.srt" % n)
+            try:
+                download_online(cand["file_id"], key, path)
+                cues = parse_srt(path)
+            except RuntimeError as exc:
+                if "limit" in str(exc) or "key" in str(exc):
+                    raise
+                reasons.append(str(exc))
+                continue
+            if len(cues) < 20:
+                reasons.append("a download had too few lines")
+                continue
+            fit = sync_cues(cues, speech, frames)
+            if fit is None:
+                if cand["exact"]:
+                    fit = (1.0, 0.0, 0.0)   # made for this exact file: trust its timing
+                else:
+                    reasons.append("a download didn't match this movie's timing")
+                    continue
+            rate, offset, _ = fit
+            fixed = [(a * rate + offset, b * rate + offset, t) for a, b, t in cues]
+            fixed = [(max(0.0, a), b, t) for a, b, t in fixed if b > 0]
+            os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+            write_srt(fixed, dest)
+            return {"release": cand["release"], "exact": cand["exact"],
+                    "offset": round(offset, 1), "rate": rate}
+    raise RuntimeError("None of the subtitles online fit this movie (%s)." % "; ".join(reasons[:3]))
 
 
 def parse_srt(path):
@@ -557,7 +860,7 @@ def merge(intervals):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("input", help="input movie file")
+    ap.add_argument("input", nargs="?", help="input movie file")
     ap.add_argument("-o", "--output", help="output file (default: <name>.clean.mp4)")
     ap.add_argument("--list-tracks", action="store_true",
                     help="show the audio and subtitle tracks in the file and exit")
@@ -572,6 +875,12 @@ def main():
     ap.add_argument("--tail-pad", type=float, default=TAIL_PAD,
                     help="seconds to keep muting after each word's estimated time (default %.2f)" % TAIL_PAD)
     ap.add_argument("--srt", help="read swear words from this subtitle file instead of a built-in track")
+    ap.add_argument("--online-subs", action="store_true",
+                    help="only use subtitles downloaded from OpenSubtitles")
+    ap.add_argument("--no-online", action="store_true",
+                    help="don't look for subtitles on the internet")
+    ap.add_argument("--opensubtitles-key", metavar="KEY",
+                    help="save your free OpenSubtitles API key (opensubtitles.com/consumers)")
     ap.add_argument("--generate-subs", action="store_true",
                     help="make English subtitles from the audio (for movies with no text subtitles)")
     ap.add_argument("--word-only", action="store_true",
@@ -587,6 +896,13 @@ def main():
                     help="list matches and exit without encoding")
     args = ap.parse_args()
 
+    if args.opensubtitles_key is not None:
+        save_setting("opensubtitles_key", args.opensubtitles_key.strip())
+        say("OpenSubtitles key saved." if args.opensubtitles_key.strip() else "OpenSubtitles key removed.")
+        if not args.input:
+            return
+    if not args.input:
+        ap.error("give a movie file")
     if not os.path.isfile(args.input):
         sys.exit("File not found: %s" % args.input)
     if args.pad is not None:
@@ -628,35 +944,71 @@ def main():
     audio_index = args.audio_track if args.audio_track is not None else suggest_audio(audio)
     if not 0 <= audio_index < len(audio):
         sys.exit("--audio-track must be between 0 and %d." % (len(audio) - 1))
-    if args.generate_subs and not args.srt:
-        args.srt = generated_srt_path(args.input)
-        if not os.path.isfile(args.srt):
+    def show(step, pct):
+        if step == "download" and int(pct) // 10 != show.last:
+            show.last = int(pct) // 10
+            say("Downloading the speech model (one time only): %d%%" % pct)
+        elif step == "transcribe":
+            say("Making subtitles: %d%%" % pct)
+        elif step in ("search", "listen", "check"):
+            say(pct)
+    show.last = -1
+
+    def make_from_audio():
+        path = generated_srt_path(args.input)
+        if not os.path.isfile(path):
             say("STAGE: Making subtitles from the audio")
-            last = [-1]
+            generate_srt(args.input, audio_index, path, show)
+        return path
 
-            def show(step, pct):
-                if step == "download" and int(pct) // 10 != last[0]:
-                    last[0] = int(pct) // 10
-                    say("Downloading the speech model (one time only): %d%%" % pct)
-                elif step == "transcribe":
-                    say("Making subtitles: %d%%" % pct)
-            try:
-                generate_srt(args.input, audio_index, args.srt, show)
-            except (RuntimeError, subprocess.CalledProcessError) as exc:
-                sys.exit(str(exc))
+    def from_internet():
+        path = online_srt_path(args.input)
+        if not os.path.isfile(path):
+            say("STAGE: Getting subtitles from the internet")
+            info = fetch_online_srt(args.input, audio_index, path, show)
+            say("Downloaded subtitles: %s%s" % (info["release"] or "OpenSubtitles",
+                "" if not info["offset"] and info["rate"] == 1.0 else
+                " (timing moved %+.1f s to fit this movie)" % info["offset"]))
+        return path
+
+    english = english_track(subs)
+    sub_index = None
     if args.srt:
-        sub_index = None
-    elif not any(t["usable"] for t in subs):
-        sys.exit(("This movie has no text subtitles built in." if not subs else
-                  "The subtitles in this file are pictures (PGS/VobSub), which can't be read as text.")
-                 + " Add --generate-subs to make subtitles from the audio.")
-
-    else:
-        sub_index = args.subtitle_track if args.subtitle_track is not None else suggest_subtitle(subs)
+        pass
+    elif args.generate_subs:
+        try:
+            args.srt = make_from_audio()
+        except (RuntimeError, subprocess.CalledProcessError) as exc:
+            sys.exit(str(exc))
+    elif args.subtitle_track is not None:
+        sub_index = args.subtitle_track
         if not 0 <= sub_index < len(subs):
             sys.exit("--subtitle-track must be between 0 and %d." % (len(subs) - 1))
         if not subs[sub_index]["usable"]:
             sys.exit("Subtitle track %d is picture-based and can't be read as text. Pick another." % sub_index)
+    else:
+        # 1st: the internet. 2nd: English text subtitles inside the movie. 3rd: make them.
+        tried = []
+        if not args.no_online:
+            try:
+                args.srt = from_internet()
+            except (RuntimeError, subprocess.CalledProcessError) as exc:
+                say("Internet subtitles: %s" % exc)
+                tried.append("Internet: %s" % exc)
+        if not args.srt and args.online_subs:
+            sys.exit(tried[-1] if tried else "No subtitles found online.")
+        if not args.srt and english is not None:
+            sub_index = english
+        elif not args.srt:
+            tried.append("Built in: " + ("this movie has no subtitles built in." if not subs else
+                         "no English text subtitles (picture subtitles can't be read as text)."))
+            if find_whisper():
+                try:
+                    args.srt = make_from_audio()
+                except (RuntimeError, subprocess.CalledProcessError) as exc:
+                    sys.exit("\n".join(tried + ["From the audio: %s" % exc]))
+            else:
+                sys.exit("\n".join(tried + ["From the audio: " + WHISPER_MISSING]))
     say("Using audio track %d: %s" % (audio_index, audio[audio_index]["label"]))
     if sub_index is None:
         say("Using subtitles from %s" % args.srt)

@@ -202,7 +202,7 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
     <h2>How it works</h2>
     <p class="intro">Drop a movie on the app. A few minutes later there's a clean copy next to it. Your original is never changed.</p>
     <ol class="steps">
-      <li><h3>It reads the subtitles</h3><p>Clean Cut uses the English subtitles built into the movie. No subtitles, or only picture subtitles? It can listen to the movie and write its own.</p></li>
+      <li><h3>It reads the subtitles</h3><p>First it downloads English subtitles from OpenSubtitles and lines them up with the movie's sound. If none fit, it uses the subtitles built into the movie. Last resort, it listens to the movie and writes its own.</p></li>
       <li><h3>It mutes each bad line</h3><p>Every line with a swear word goes silent for as long as it's on screen. The picture isn't touched, so quality stays the same.</p></li>
       <li><h3>You get two subtitle tracks</h3><p><strong>Full Movie</strong> has every line with swear words starred out. <strong>Mute Context</strong> shows only the muted lines, so you can follow what was said.</p></li>
     </ol>
@@ -254,7 +254,7 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
           <li><strong>Homebrew</strong>, if you don't have it: follow the one line on <a href="https://brew.sh">brew.sh</a>.</li>
           <li><strong>ffmpeg</strong>, which does the muting:
             <div class="cmd"><code>brew install ffmpeg</code><button class="copy">Copy</button></div></li>
-          <li><strong>whisper.cpp</strong>, only needed for movies without subtitles:
+          <li><strong>whisper.cpp</strong>, the last resort for movies with no usable subtitles:
             <div class="cmd"><code>brew install whisper-cpp</code><button class="copy">Copy</button></div></li>
           <li><strong>Python 3</strong>, if you don't have it, from <a href="https://www.python.org/downloads/macos/">python.org</a>.</li>
         </ol>
@@ -264,6 +264,7 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
         <ol>
           <li><a href="https://github.com/jackatwood/clean-cut/releases/latest/download/Clean-Cut.zip">Download Clean Cut</a>, unzip it, and move it to Applications.</li>
           <li>The first time, <strong>right-click the app and choose Open</strong>. It isn't from the App Store, so macOS asks once.</li>
+          <li>For subtitles from the internet, make a free <a href="https://www.opensubtitles.com">OpenSubtitles</a> account, get an API key at <a href="https://www.opensubtitles.com/en/consumers">opensubtitles.com/consumers</a>, and paste it into the box at the bottom of the app.</li>
           <li>If macOS says the app is damaged, run this, then open it again:
             <div class="cmd"><code>xattr -cr "/Applications/Clean Cut.app"</code><button class="copy">Copy</button></div></li>
           <li>Drop a movie on the app, or open it and choose one.</li>
@@ -298,12 +299,12 @@ showLine();
 
 /* ---- demo: the app window, driven by sample data ---- */
 var MOVIES = [
-  {name:"Lake Weekend.mp4", dur:6120, subs:["English, MP4 text", "Make subtitles from the audio"], gen:false,
+  {name:"Lake Weekend.mp4", dur:6120, subs:["Built in: English, MP4 text"], gen:false, fb:"the English subtitles built into the movie",
    lines:[[312,"Oh my ****, look at the size of that fish!"],[1404,"What the **** just happened?"],[2210,"Get that **** off the table."],
           [2251,"****, I left the keys in the boat."],[3880,"****! The canoe is drifting!"],[5012,"Who cares what that **** said?"]]},
-  {name:"Night Shift.mkv", dur:7380, subs:["English, PGS (pictures, can't be read)", "Make subtitles from the audio"], gen:true,
+  {name:"Night Shift.mkv", dur:7380, subs:["Built in: English, PGS (pictures, can't be read)"], gen:true, fb:"subtitles made from the audio",
    lines:[[655,"Are you **** kidding me?"],[2930,"This place is a **** mess."],[4410,"Oh ****, he's coming back."],[6702,"Get the **** out of here!"]]},
-  {name:"Paper Planes.mp4", dur:5400, subs:["English, SRT", "Make subtitles from the audio"], gen:false, lines:[]}
+  {name:"Paper Planes.mp4", dur:5400, subs:["Built in: English, SRT"], gen:false, fb:"the English subtitles built into the movie", lines:[]}
 ];
 var job = document.getElementById("job"), timer = null;
 function pad(n){ return (n < 10 ? "0" : "") + n; }
@@ -313,19 +314,18 @@ function choose(i){
   clearInterval(timer);
   var m = MOVIES[i];
   [].forEach.call(document.querySelectorAll(".movie-btn"), function(b){ b.setAttribute("aria-pressed", b.getAttribute("data-m") == i ? "true" : "false"); });
-  var opts = m.subs.map(function(s, k){
+  var opts = ["Automatic (best available)", "Download from the internet"].concat(m.subs, ["Make subtitles from the audio"]).map(function(s, k){
     var disabled = /can't be read/.test(s) ? " disabled" : "";
-    var sel = (m.gen ? k === 1 : k === 0) ? " selected" : "";
-    return "<option" + disabled + sel + ">" + esc(s) + "</option>";
+    return "<option" + disabled + (k === 0 ? " selected" : "") + ">" + esc(s) + "</option>";
   }).join("");
   job.innerHTML =
     '<div class="job-top"><h3 class="title">' + esc(m.name) + '</h3><span class="state">Pick tracks</span></div>' +
     '<p class="note">Clean Cut reads the subtitles to find swear words, then mutes them in the audio.</p>' +
     '<div class="pick"><label>Audio<select><option>English, Dolby Digital 5.1</option><option>Spanish, stereo</option></select></label>' +
     '<label>Subtitles<select class="ps">' + opts + '</select></label>' +
-    '<p class="note hint"' + (m.gen ? '' : ' hidden') + '>This movie’s subtitles are pictures, which can’t be read as text, so Clean Cut will make subtitles from the audio.</p></div>' +
+    '<p class="note hint">' + (m.gen ? 'This movie’s built-in subtitles are pictures, which can’t be read as text. ' : '') + 'Clean Cut gets subtitles from the internet first and checks they fit this movie. If none fit, it uses ' + m.fb + '.</p></div>' +
     '<div class="acts"><button class="btn blue" id="go">Clean this movie</button></div>';
-  job.querySelector("#go").addEventListener("click", function(){ run(m, job.querySelector(".ps").selectedIndex === 1); });
+  job.querySelector("#go").addEventListener("click", function(){ var ps = job.querySelector(".ps"); run(m, /Make/.test(ps.options[ps.selectedIndex].text) ? "audio" : ps.selectedIndex === 0 || ps.selectedIndex === 1 ? "internet" : "built"); });
 }
 
 function run(m, gen){
@@ -338,7 +338,7 @@ function run(m, gen){
   var st = job.querySelector(".state"), fill = job.querySelector(".fill"), head = job.querySelector(".playhead"),
       s1 = job.querySelector(".s1"), ticks = job.querySelectorAll(".reel i");
   job.querySelector("#stop").addEventListener("click", function(){ choose(MOVIES.indexOf(m)); });
-  var phase = gen ? "gen" : "scan", p = 0;
+  var phase = gen === "audio" ? "gen" : "scan", p = 0;
   timer = setInterval(function(){
     p += reduce ? 100 : (phase === "enc" ? 2.2 : 4);
     if(p > 100) p = 100;
@@ -379,7 +379,7 @@ function finish(m, gen){
       '<div class="job-top"><h3 class="title">' + esc(m.name) + '</h3><span class="state done">Done</span></div>' +
       '<div class="reel"><div class="fill" style="width:100%"></div>' + marks + '</div>' +
       '<div class="scale"><span>0:00</span><span>' + m.lines.length + ' lines muted, ' + (m.lines.length * 3) + ' seconds of silence</span><span>' + clock(m.dur) + '</span></div>' +
-      '<p class="note">Saved next to the original as ' + esc(out) + ', with two subtitle tracks: Full Movie' + (gen ? ' (made from the audio)' : '') + ', and Mute Context (only the muted lines).</p>' +
+      '<p class="note">Saved next to the original as ' + esc(out) + ', with two subtitle tracks: Full Movie' + (gen === "audio" ? ' (made from the audio)' : gen === "internet" ? ' (from the internet)' : '') + ', and Mute Context (only the muted lines).</p>' +
       '<details open><summary class="note" style="cursor:pointer;margin-top:14px">See the ' + m.lines.length + ' muted lines</summary><ul class="lines">' + lines + '</ul></details>' +
       '<div class="acts"><button class="btn quiet" id="again">Start over</button></div>';
   }

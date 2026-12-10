@@ -3,10 +3,11 @@
 Clean Cut - mute swear words in a movie using its subtitles.
 
 Where the subtitles come from, in order:
-  1. The internet (OpenSubtitles.com, with your free API key), checked against the movie's
-     sound and lined up so the timing fits this exact file.
-  2. English text subtitles already built into the movie.
+  1. English text subtitles built into the movie.
+  2. A subtitle file next to the movie (Movie.srt or Movie.en.srt), checked against the
+     movie's sound and lined up so the timing fits.
   3. Subtitles made from the audio on this Mac with whisper.cpp.
+The cleaned copy is saved next to the original as "<Movie Name> (cleaned).mkv".
 It finds the swear words and silences every subtitle line that contains one. God, Jesus
 and Christ are muted only when used as swear words ("Oh my God!"), not when used
 respectfully ("God bless you"); see KEEP_PHRASES.
@@ -20,10 +21,8 @@ Usage:
     python mute_profanity_v3_fixed.py movie.mkv --add-words "frick,heck"
     python mute_profanity_v3_fixed.py movie.mkv --skip-words hell,god
     python mute_profanity_v3_fixed.py movie.mkv --word-only   # mute just the words, not whole lines
-    python mute_profanity_v3_fixed.py --opensubtitles-key YOURKEY   # save your key once
-    python mute_profanity_v3_fixed.py movie.mkv --no-online      # skip the internet
     python mute_profanity_v3_fixed.py movie.mkv --generate-subs  # make subtitles from the audio
-    python mute_profanity_v3_fixed.py movie.mkv --srt movie.srt  # use a subtitle file instead of a built-in track
+    python mute_profanity_v3_fixed.py movie.mkv --srt movie.srt  # use this subtitle file exactly as it is
 
 Track numbers are zero-based within their own type: audio track 0 is the first audio
 stream, subtitle track 0 is the first subtitle stream (see --list-tracks).
@@ -37,7 +36,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.error
 import urllib.request
 
 # Subtitle timing only says roughly WHEN a word is spoken, so mute a bit early and a bit late.
@@ -451,155 +449,47 @@ def generate_srt(video, audio_index, dest, progress=None, on_proc=None):
 
 
 # --------------------------------------------------------------------------
-# Downloading subtitles from the internet (first choice)
-# Uses the official OpenSubtitles.com service. It needs a free API key, which the
-# person pastes in once (it's kept in Clean Cut's folder, never in this code).
-# Subtitles that match the exact movie file are tried first. Every download is
-# checked against the movie's sound so subtitles from a different release (shifted,
-# or at a different frame rate) are lined up, or thrown out if they don't fit.
+# Subtitle files next to the movie (second choice)
+# "Movie.srt", "Movie.en.srt", "Movie.eng.srt" or "Movie.english.srt" in the movie's folder
+# (.vtt, .ass and .ssa work too). The file is checked against the movie's sound and lined
+# up if it's early, late, or made for a copy at a different frame rate.
 # --------------------------------------------------------------------------
-OS_API = "https://api.opensubtitles.com/api/v1"
-OS_AGENT = "CleanCut v1.5"
-SETTINGS_PATH = os.path.join(CLEANCUT_HOME, "settings.json")
-OS_KEY_MISSING = ("No OpenSubtitles key yet, so subtitles can't be downloaded. Get a free key at "
-                  "opensubtitles.com/consumers and paste it into Clean Cut.")
+SIDECAR_EXTS = (".srt", ".vtt", ".ass", ".ssa")
+SIDECAR_TAGS = ("", ".en", ".eng", ".english")
 
 
-def load_settings():
+def folder_srt_path(video):
+    """Where the lined-up copy of a subtitle file from the movie's folder is kept."""
+    return generated_srt_path(video).replace(os.sep + "generated_subs" + os.sep,
+                                             os.sep + "folder_subs" + os.sep)
+
+
+def find_sidecar_subs(video):
+    """Subtitle files in the movie's folder named after the movie, best first."""
+    folder = os.path.dirname(os.path.abspath(video))
+    stem = os.path.splitext(os.path.basename(video))[0].lower()
     try:
-        with open(SETTINGS_PATH, encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def save_setting(name, value):
-    data = load_settings()
-    if value:
-        data[name] = value
-    else:
-        data.pop(name, None)
-    os.makedirs(CLEANCUT_HOME, exist_ok=True)
-    tmp = SETTINGS_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, SETTINGS_PATH)
-
-
-def opensubtitles_key():
-    return (os.environ.get("OPENSUBTITLES_API_KEY") or load_settings().get("opensubtitles_key") or "").strip()
-
-
-def movie_hash(path):
-    """The OpenSubtitles file fingerprint: file size plus the first and last 64 KB."""
-    import struct
-    size = os.path.getsize(path)
-    if size < 131072:
-        raise ValueError("file too small")
-    h = size
-    with open(path, "rb") as f:
-        for where in (0, size - 65536):
-            f.seek(where)
-            for (n,) in struct.iter_unpack("<Q", f.read(65536)):
-                h = (h + n) & 0xFFFFFFFFFFFFFFFF
-    return "%016x" % h
-
-
-def guess_title(video):
-    """Movie name and year from the file name, e.g. 'The.Prestige.2006.1080p.mp4'."""
-    name = os.path.splitext(os.path.basename(video))[0]
-    name = re.sub(r"\.clean$", "", name, flags=re.I)
-    name = re.sub(r"[._]+", " ", name)
-    year = None
-    m = re.search(r"[\(\[ ]((?:19|20)\d\d)(?:[\)\] ]|$)", " " + name)
-    if m:
-        year = int(m.group(1))
-        name = name[:max(0, m.start() - 1)]
-    name = re.split(r"\b(?:1080p|2160p|720p|480p|4k|bluray|blu ray|brrip|bdrip|web ?dl|webrip|"
-                    r"hdrip|dvdrip|x264|x265|h264|hevc|remux|extended|unrated)\b", name, flags=re.I)[0]
-    return re.sub(r"[\s\-\[\(]+$", "", name).strip(), year
-
-
-def _os_request(path, key, params=None, body=None):
-    import urllib.parse
-    url = OS_API + path + ("?" + urllib.parse.urlencode(sorted(params.items())) if params else "")
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, headers={
-        "Api-Key": key, "User-Agent": OS_AGENT, "Accept": "application/json",
-        "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.loads(r.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403):
-            raise RuntimeError("OpenSubtitles didn't accept the key. Check it was pasted correctly.")
-        if exc.code == 406 or exc.code == 429:
-            raise RuntimeError("OpenSubtitles' daily download limit was reached. Try again tomorrow.")
-        raise RuntimeError("OpenSubtitles had a problem (error %d)." % exc.code)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise RuntimeError("Couldn't reach OpenSubtitles. Check your internet connection. (%s)" % exc)
-
-
-def check_key(key):
-    """Raise RuntimeError if OpenSubtitles turns this key down. (Asks for a file that
-    doesn't exist, which uses up no downloads.)"""
-    try:
-        _os_request("/download", key, body={"file_id": 0})
-    except RuntimeError as exc:
-        if "key" in str(exc):
-            raise
-
-
-def search_online(video, key):
-    """English subtitle files for this movie, best first: exact file matches, then by title."""
-    found, seen = [], set()
-
-    def add(results):
-        for item in results.get("data") or []:
-            a = item.get("attributes") or {}
-            if (a.get("language") or "").lower() not in ("en", "eng"):
-                continue
-            for fobj in a.get("files") or []:
-                fid = fobj.get("file_id")
-                if fid and fid not in seen:
-                    seen.add(fid)
-                    found.append({"file_id": fid, "exact": bool(a.get("moviehash_match")),
-                                  "release": a.get("release") or fobj.get("file_name") or "",
-                                  "downloads": a.get("download_count") or 0,
-                                  "hearing_impaired": bool(a.get("hearing_impaired"))})
-    try:
-        add(_os_request("/subtitles", key, {"moviehash": movie_hash(video), "languages": "en"}))
-    except ValueError:
-        pass
-    title, year = guess_title(video)
-    if title:
-        params = {"query": title.lower(), "languages": "en"}
-        if year:
-            params["year"] = year
-        add(_os_request("/subtitles", key, params))
-    found.sort(key=lambda s: (not s["exact"], -s["downloads"]))
+        names = {n.lower(): n for n in os.listdir(folder)}
+    except OSError:
+        return []
+    found = []
+    for tag in SIDECAR_TAGS:
+        for ext in SIDECAR_EXTS:
+            real = names.get(stem + tag + ext)
+            if real:
+                found.append(os.path.join(folder, real))
     return found
 
 
-def download_online(file_id, key, dest):
-    info = _os_request("/download", key, body={"file_id": file_id, "sub_format": "srt"})
-    link = info.get("link")
-    if not link:
-        raise RuntimeError(info.get("message") or "OpenSubtitles gave no download link.")
-    with urllib.request.urlopen(urllib.request.Request(link, headers={"User-Agent": OS_AGENT}),
-                                timeout=60) as r:
-        raw = r.read()
-    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+def _read_text(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    for enc in ("utf-8-sig", "utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig", "cp1252", "latin-1"):
         try:
-            text = raw.decode(enc)
-            break
+            return raw.decode(enc)
         except UnicodeDecodeError:
             continue
-    with open(dest, "w", encoding="utf-8") as f:
-        f.write(text)
-    return dest
+    return raw.decode("latin-1")
 
 
 # ---- lining subtitles up with the movie's sound --------------------------
@@ -684,57 +574,100 @@ def sync_cues(cues, speech, frames):
     return rate, shift * SYNC_STEP, z
 
 
-def online_srt_path(video):
-    return generated_srt_path(video).replace(os.sep + "generated_subs" + os.sep,
-                                             os.sep + "online_subs" + os.sep)
-
-
-def fetch_online_srt(video, audio_index, dest, progress=None, key=None):
-    """Download English subtitles for this movie, check they fit its sound, and save them
-    (lined up) to dest. Raises RuntimeError with a plain reason if none fit."""
-    key = key or opensubtitles_key()
-    if not key:
-        raise RuntimeError(OS_KEY_MISSING)
-    if progress:
-        progress("search", "Looking for subtitles online")
-    found = search_online(video, key)
-    if not found:
-        raise RuntimeError("OpenSubtitles has no English subtitles for this movie.")
-    if progress:
-        progress("listen", "Listening to the movie to check the subtitles' timing")
-    speech, frames = speech_frames(video, audio_index)
-    reasons = []
+def prepare_sidecar(src, video, audio_index, dest, progress=None):
+    """Copy a subtitle file from the movie's folder to dest as clean UTF-8 SRT, lined up with
+    the movie's sound when the check is sure. Returns (lines, seconds moved or None if the
+    timing couldn't be confirmed)."""
     with tempfile.TemporaryDirectory() as tmp:
-        for n, cand in enumerate(found[:3]):
-            if progress:
-                progress("check", "Checking downloaded subtitles %d of %d" % (n + 1, min(3, len(found))))
-            path = os.path.join(tmp, "%d.srt" % n)
-            try:
-                download_online(cand["file_id"], key, path)
-                cues = parse_srt(path)
-            except RuntimeError as exc:
-                if "limit" in str(exc) or "key" in str(exc):
-                    raise
-                reasons.append(str(exc))
-                continue
-            if len(cues) < 20:
-                reasons.append("a download had too few lines")
-                continue
-            fit = sync_cues(cues, speech, frames)
-            if fit is None:
-                if cand["exact"]:
-                    fit = (1.0, 0.0, 0.0)   # made for this exact file: trust its timing
-                else:
-                    reasons.append("a download didn't match this movie's timing")
-                    continue
+        srt = os.path.join(tmp, "in.srt")
+        text = _read_text(src)
+        if src.lower().endswith(".srt"):
+            with open(srt, "w", encoding="utf-8") as f:
+                f.write(text)
+        else:
+            utf8 = os.path.join(tmp, "in" + os.path.splitext(src)[1].lower())
+            with open(utf8, "w", encoding="utf-8") as f:
+                f.write(text)
+            run(["ffmpeg", "-y", "-v", "error", "-i", utf8, "-c:s", "srt", srt])
+        cues = parse_srt(srt)
+    if not cues:
+        raise RuntimeError("%s has no readable subtitle lines." % os.path.basename(src))
+    moved = None
+    if len(cues) >= 20:
+        if progress:
+            progress("listen", "Checking the subtitle file's timing against the movie")
+        speech, frames = speech_frames(video, audio_index)
+        fit = sync_cues(cues, speech, frames)
+        if fit:
             rate, offset, _ = fit
-            fixed = [(a * rate + offset, b * rate + offset, t) for a, b, t in cues]
-            fixed = [(max(0.0, a), b, t) for a, b, t in fixed if b > 0]
-            os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-            write_srt(fixed, dest)
-            return {"release": cand["release"], "exact": cand["exact"],
-                    "offset": round(offset, 1), "rate": rate}
-    raise RuntimeError("None of the subtitles online fit this movie (%s)." % "; ".join(reasons[:3]))
+            moved = 0.0 if rate == 1.0 and abs(offset) < 0.15 else offset
+            if moved:
+                cues = [(a * rate + offset, b * rate + offset, t) for a, b, t in cues]
+                cues = [(max(0.0, a), b, t) for a, b, t in cues if b > 0]
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    write_srt(cues, dest)
+    return len(cues), moved
+
+
+# --------------------------------------------------------------------------
+# Naming the cleaned movie: "<Movie Name> (cleaned).mkv"
+# The name comes from the file name, checked against IMDb's title search so it's the
+# movie's official name ("the.prestige.2006.1080p.mp4" -> "The Prestige").
+# --------------------------------------------------------------------------
+def guess_title(video):
+    """Movie name and year from the file name, e.g. 'The.Prestige.2006.1080p.mp4'."""
+    name = os.path.splitext(os.path.basename(video))[0]
+    name = re.sub(r"\.clean$", "", name, flags=re.I)
+    name = re.sub(r"[._]+", " ", name)
+    year = None
+    m = re.search(r"[\(\[ ]((?:19|20)\d\d)(?:[\)\] ]|$)", " " + name)
+    if m:
+        year = int(m.group(1))
+        name = name[:max(0, m.start() - 1)]
+    name = re.split(r"\b(?:1080p|2160p|720p|480p|4k|bluray|blu ray|brrip|bdrip|web ?dl|webrip|"
+                    r"hdrip|dvdrip|x264|x265|h264|hevc|remux|extended|unrated)\b", name, flags=re.I)[0]
+    return re.sub(r"[\s\-\[\(]+$", "", name).strip(), year
+
+
+def official_title(video):
+    import difflib
+    import urllib.parse
+    title, year = guess_title(video)
+    if not title:
+        return os.path.splitext(os.path.basename(video))[0]
+    fallback = title if not title.islower() else title.title()
+
+    def norm(t):
+        return re.sub(r"[^a-z0-9]+", " ", t.lower().replace("&", "and")).strip()
+    query = title + (" %d" % year if year else "")
+    url = ("https://v3.sg.media-imdb.com/suggestion/x/%s.json"
+           % urllib.parse.quote(query.lower().strip()))
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "CleanCut"}),
+                                    timeout=8) as r:
+            results = json.loads(r.read().decode("utf-8")).get("d") or []
+    except Exception:
+        return fallback
+    for item in results:
+        name = item.get("l") or ""
+        if item.get("qid") not in ("movie", "tvMovie", "video", "tvSpecial", "short"):
+            continue
+        if year and item.get("y") and abs(int(item["y"]) - year) > 1:
+            continue
+        a, b = norm(name), norm(title)
+        if not a:
+            continue
+        close = difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
+        if close or re.sub(r"^the ", "", a) == re.sub(r"^the ", "", b):
+            return name
+    return fallback
+
+
+def cleaned_output_path(video, title=None):
+    title = title or official_title(video)
+    safe = re.sub(r"\s*:\s*", " - ", title)
+    safe = re.sub(r'[/\\?%*|"<>\x00-\x1f]', "", safe).strip(" .") or "Movie"
+    return os.path.join(os.path.dirname(os.path.abspath(video)), safe + " (cleaned).mkv")
 
 
 def parse_srt(path):
@@ -861,7 +794,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input", nargs="?", help="input movie file")
-    ap.add_argument("-o", "--output", help="output file (default: <name>.clean.mp4)")
+    ap.add_argument("-o", "--output", help='output file (default: "<Movie Name> (cleaned).mkv" next to the movie)')
     ap.add_argument("--list-tracks", action="store_true",
                     help="show the audio and subtitle tracks in the file and exit")
     ap.add_argument("--audio-track", type=int, default=None,
@@ -875,12 +808,6 @@ def main():
     ap.add_argument("--tail-pad", type=float, default=TAIL_PAD,
                     help="seconds to keep muting after each word's estimated time (default %.2f)" % TAIL_PAD)
     ap.add_argument("--srt", help="read swear words from this subtitle file instead of a built-in track")
-    ap.add_argument("--online-subs", action="store_true",
-                    help="only use subtitles downloaded from OpenSubtitles")
-    ap.add_argument("--no-online", action="store_true",
-                    help="don't look for subtitles on the internet")
-    ap.add_argument("--opensubtitles-key", metavar="KEY",
-                    help="save your free OpenSubtitles API key (opensubtitles.com/consumers)")
     ap.add_argument("--generate-subs", action="store_true",
                     help="make English subtitles from the audio (for movies with no text subtitles)")
     ap.add_argument("--word-only", action="store_true",
@@ -896,10 +823,7 @@ def main():
                     help="list matches and exit without encoding")
     args = ap.parse_args()
 
-    if args.opensubtitles_key is not None:
-        save_setting("opensubtitles_key", args.opensubtitles_key.strip())
-        say("OpenSubtitles key saved." if args.opensubtitles_key.strip() else "OpenSubtitles key removed.")
-        if not args.input:
+    if not args.input:
             return
     if not args.input:
         ap.error("give a movie file")
@@ -950,7 +874,7 @@ def main():
             say("Downloading the speech model (one time only): %d%%" % pct)
         elif step == "transcribe":
             say("Making subtitles: %d%%" % pct)
-        elif step in ("search", "listen", "check"):
+        elif step == "listen":
             say(pct)
     show.last = -1
 
@@ -961,14 +885,14 @@ def main():
             generate_srt(args.input, audio_index, path, show)
         return path
 
-    def from_internet():
-        path = online_srt_path(args.input)
-        if not os.path.isfile(path):
-            say("STAGE: Getting subtitles from the internet")
-            info = fetch_online_srt(args.input, audio_index, path, show)
-            say("Downloaded subtitles: %s%s" % (info["release"] or "OpenSubtitles",
-                "" if not info["offset"] and info["rate"] == 1.0 else
-                " (timing moved %+.1f s to fit this movie)" % info["offset"]))
+    def from_folder(src):
+        path = folder_srt_path(args.input)
+        say("STAGE: Reading %s" % os.path.basename(src))
+        n, moved = prepare_sidecar(src, args.input, audio_index, path, show)
+        say("Using the subtitle file %s (%d lines; %s)." % (
+            os.path.basename(src), n, "timing confirmed" if moved == 0 else
+            "timing moved %+.1f s to fit this movie" % moved if moved else
+            "timing couldn't be checked, used as is"))
         return path
 
     english = english_track(subs)
@@ -987,21 +911,24 @@ def main():
         if not subs[sub_index]["usable"]:
             sys.exit("Subtitle track %d is picture-based and can't be read as text. Pick another." % sub_index)
     else:
-        # 1st: the internet. 2nd: English text subtitles inside the movie. 3rd: make them.
+        # 1st: English text subtitles inside the movie. 2nd: a subtitle file next to the
+        # movie. 3rd: make them from the audio.
         tried = []
-        if not args.no_online:
-            try:
-                args.srt = from_internet()
-            except (RuntimeError, subprocess.CalledProcessError) as exc:
-                say("Internet subtitles: %s" % exc)
-                tried.append("Internet: %s" % exc)
-        if not args.srt and args.online_subs:
-            sys.exit(tried[-1] if tried else "No subtitles found online.")
-        if not args.srt and english is not None:
+        if english is not None:
             sub_index = english
-        elif not args.srt:
+        else:
             tried.append("Built in: " + ("this movie has no subtitles built in." if not subs else
                          "no English text subtitles (picture subtitles can't be read as text)."))
+            for src in find_sidecar_subs(args.input):
+                try:
+                    args.srt = from_folder(src)
+                    break
+                except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+                    tried.append("%s: %s" % (os.path.basename(src), exc))
+            else:
+                tried.append("Subtitle file: none next to the movie (name it like the movie, e.g. %s.srt)."
+                             % os.path.splitext(os.path.basename(args.input))[0])
+        if sub_index is None and not args.srt:
             if find_whisper():
                 try:
                     args.srt = make_from_audio()
@@ -1075,7 +1002,9 @@ def main():
         full_title = "Full Movie"
         lang_tag = iso3(lang_name)
 
-        output = args.output or os.path.splitext(args.input)[0] + ".clean.mp4"
+        output = args.output or cleaned_output_path(args.input)
+        if os.path.abspath(output) == os.path.abspath(args.input):
+            sys.exit("The cleaned copy would replace the original. Pick another name with -o.")
         is_mp4 = output.lower().endswith((".mp4", ".m4v", ".mov"))
         cmd = ["ffmpeg", "-y", "-i", args.input, "-i", full_srt, "-i", context_srt,
                "-filter_complex_script", graph_file, "-map", "0:v?", "-map", "[a0]",
@@ -1084,8 +1013,11 @@ def main():
             cmd += ["-map", "0:s?"]
         if not is_mp4:
             cmd += ["-map", "0:t?"]
-        sub_codec = "mov_text" if is_mp4 else "srt"
-        cmd += ["-c:s", sub_codec,
+        if is_mp4:
+            cmd += ["-c:s", "mov_text"]
+        else:   # MKV: our two tracks as SRT; any kept original subtitles are copied as they are
+            cmd += ["-c:s", "copy", "-c:s:0", "srt", "-c:s:1", "srt"]
+        cmd += [
                 "-metadata:s:s:0", "title=" + full_title,
                 "-metadata:s:s:0", "handler_name=" + full_title,
                 "-metadata:s:s:0", "language=" + lang_tag, "-disposition:s:0", "default",
@@ -1095,7 +1027,8 @@ def main():
         vcodec = (["-c:v", "libx264", "-crf", "18", "-preset", "medium",
                    "-pix_fmt", "yuv420p"] if args.reencode else ["-c:v", "copy"])
         cmd += vcodec + ["-c:a", "aac", "-profile:a", "aac_low", "-b:a", "192k",
-                         "-ar", "48000", "-ac", "2", "-map_metadata", "0", "-map_chapters", "0"]
+                         "-ar", "48000", "-ac", "2", "-map_metadata", "0", "-map_chapters", "0",
+                         "-metadata", "title=" + os.path.splitext(os.path.basename(output))[0]]
         if duration is not None:
             cmd += ["-t", "%.3f" % duration]
         # ffmpeg progress is parsed by the UI to show movie-time progress and ETA.

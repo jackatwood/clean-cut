@@ -145,7 +145,7 @@ cmp -s "$CORE" "$RES/mute_profanity_v3_fixed.py" && cmp -s "$UI" "$RES/movie_mut
     mk 32 icon_32x32.png; mk 64 icon_32x32@2x.png
     mk 128 icon_128x128.png; mk 256 icon_128x128@2x.png
     mk 256 icon_256x256.png; mk 512 icon_256x256@2x.png
-    mk 512 icon_512x512.png
+    mk 512 icon_512x512.png; mk 1024 icon_512x512@2x.png
     iconutil -c icns "$SET" -o "$RES/droplet.icns"
     rm -f "$RES/Assets.car"
     /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$APP/Contents/Info.plist" >/dev/null 2>&1 || true

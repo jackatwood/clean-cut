@@ -1,3 +1,5 @@
+<img src="icon/clean_cut_icon.png" width="128" alt="Clean Cut app icon">
+
 # Clean Cut
 
 A Mac app that makes a family-friendly copy of a movie. It reads the movie's built-in English

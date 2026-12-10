@@ -18,6 +18,16 @@ Everything runs on your own Mac. Nothing is uploaded, and no AI service or accou
 5. A new file, `<movie name>.clean.mp4`, is saved next to the original. The video isn't
    re-encoded, so quality is unchanged and it finishes quickly.
 
+## Movies without subtitles
+
+If a movie has no subtitles, or only picture subtitles (PGS/VobSub, common on Blu-ray rips),
+choose **Make subtitles from the audio**. Clean Cut listens to the movie with
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) and writes English subtitles, then
+cleans the movie as usual. It runs on your Mac. The first time, it downloads a speech model
+(about 490 MB). Subtitles made for a movie are kept, so cleaning it again is quick.
+
+You can also pick this option for a movie whose built-in subtitles are poor.
+
 ## God, Jesus and Christ
 
 These are muted only when used as swear words, not when used respectfully.
@@ -36,8 +46,8 @@ near the top of `mute_profanity_v3_fixed.py`. Add a line there to keep another p
 - A Mac
 - **Python 3**: [python.org/downloads/macos](https://www.python.org/downloads/macos/)
 - **ffmpeg**: install [Homebrew](https://brew.sh), then run `brew install ffmpeg`
-- A movie with **text** subtitles built in (SRT, MP4 text, ASS). Picture-based subtitles
-  (PGS/VobSub, common on Blu-ray rips) can't be read.
+- Optional, for movies without text subtitles: **whisper.cpp**, installed with
+  `brew install whisper-cpp`
 
 ## Install
 
@@ -65,6 +75,7 @@ python3 mute_profanity_v3_fixed.py movie.mp4 --list-tracks  # show audio and sub
 python3 mute_profanity_v3_fixed.py movie.mp4 --skip-words hell,crap
 python3 mute_profanity_v3_fixed.py movie.mp4 --add-words "frick,heck"
 python3 mute_profanity_v3_fixed.py movie.mp4 --word-only    # mute just the word, not the whole line
+python3 mute_profanity_v3_fixed.py movie.mp4 --generate-subs  # make subtitles from the audio
 ```
 
 ## Note

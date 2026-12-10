@@ -67,6 +67,23 @@ if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; 
 fi
 say "ffmpeg: $(command -v ffmpeg)"
 
+# 3b. whisper.cpp (optional): makes subtitles from the audio for movies that have none.
+if ! command -v whisper-cli >/dev/null 2>&1; then
+  say ""
+  say "Optional: whisper.cpp lets Clean Cut make subtitles for movies that have none"
+  say "(or only picture subtitles). It runs on your Mac."
+  if command -v brew >/dev/null 2>&1; then
+    printf 'Install it now with Homebrew? (y/n) '
+    read -r answer || answer="n"
+    if [ "$answer" = "y" ] || [ "$answer" = "Y" ]; then
+      brew install whisper-cpp || say "(whisper.cpp didn't install. You can add it later: brew install whisper-cpp)"
+    fi
+  else
+    say "To add it later, install Homebrew from https://brew.sh and run: brew install whisper-cpp"
+  fi
+fi
+command -v whisper-cli >/dev/null 2>&1 && say "whisper.cpp: $(command -v whisper-cli)"
+
 # 4. Stop an older copy of Clean Cut that may still be running.
 for STATE in "$HOME/Library/Application Support/CleanCut/server.json" \
              "$HOME/Library/Application Support/MovieMuter/server.json"; do
@@ -140,5 +157,4 @@ xattr -cr "$APP" 2>/dev/null || true
 touch "$APP"
 say ""
 say "Built: $APP"
-say "Double-click it, or drop an MP4 on it."
-open -R "$APP" 2>/dev/null || true
+say "Double-click it, or drop a movie on it."

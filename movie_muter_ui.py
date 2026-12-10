@@ -36,7 +36,7 @@ APP_DIR = os.environ.get("MOVIE_MUTER_HOME") or os.path.expanduser(
 STATE_FILE = os.path.join(APP_DIR, "server.json")
 LEAD_PAD = 0.60  # subtitle timing only says roughly when a word is spoken,
 TAIL_PAD = 0.50  # so mute a little early and a little late
-VERSION = "5.0"
+VERSION = "5.1"
 
 DEFAULT_OPTS = {"preview": False}
 ACTIVE = ("probing", "queued", "scanning", "encoding")   # working right now
@@ -100,6 +100,9 @@ class Job(object):
         self.mutes = []      # [start, end] of each silenced stretch, for the timeline
         self.lines = []      # [start, censored subtitle line] for each muted line
         self.duration = 0.0
+        self.generate = False   # True: make subtitles from the audio with whisper.cpp
+        self.srt_path = None
+        self.gen_percent = None
         self.out_path = None
         self.error = ""
         self.detail = ""
@@ -114,6 +117,7 @@ class Job(object):
         self.audio_track = None
         self.sub_track = None
         self.track_desc = ""
+        self.sub_note = ""
         self.stage = "Reading the movie's tracks"
         self.started_at = None
 
@@ -132,12 +136,15 @@ class Job(object):
             "mutes": self.mutes,
             "lines": self.lines,
             "duration": round(self.duration, 1),
+            "generate": self.generate,
+            "gen_percent": None if self.gen_percent is None else round(self.gen_percent, 1),
             "out_name": os.path.basename(self.out_path) if self.out_path else "",
             "error": self.error,
             "detail": self.detail,
             "preview": self.preview,
             "nothing": self.nothing,
             "track": self.track_desc,
+            "sub_note": self.sub_note,
             "stage": self.stage,
             "audio_options": self.audio_options,
             "sub_options": self.sub_options,
@@ -211,18 +218,20 @@ def inspect_job(job):
         audio, subs = c.list_tracks(streams)
         if not audio:
             return fail(job, "This file has no audio track, so there's nothing to mute.")
-        if not subs:
-            return fail(job, "This movie has no subtitles built in.",
-                        "Clean Cut finds swear words by reading a subtitle track stored inside "
-                        "the movie file, so it needs an MKV (or MP4) that has one.")
-        if not any(t["usable"] for t in subs):
-            return fail(job, "This movie's subtitles are picture-based, so I can't read them.",
-                        "Clean Cut needs a text subtitle track (like SRT or ASS) inside the file.")
         job.audio_options = [{"i": t["index"], "label": t["label"]} for t in audio]
         job.sub_options = [{"i": t["index"], "label": t["label"], "usable": t["usable"]}
                            for t in subs]
+        # Always offer to make subtitles from the audio. It's the only choice when the movie
+        # has no subtitles, or only picture subtitles that can't be read as text.
+        job.sub_options.append({"i": -1, "label": "Make subtitles from the audio", "usable": True})
         job.audio_default = c.suggest_audio(audio)
-        job.sub_default = c.suggest_subtitle(subs)
+        default_sub = c.suggest_subtitle(subs)
+        job.sub_default = -1 if default_sub is None else default_sub
+        if not subs:
+            job.sub_note = "This movie has no subtitles built in, so Clean Cut will make them from the audio."
+        elif default_sub is None:
+            job.sub_note = ("This movie's subtitles are pictures, which can't be read as text, "
+                            "so Clean Cut will make subtitles from the audio.")
     except Exception as exc:
         return fail(job, "Something unexpected happened.", "%s: %s" % (type(exc).__name__, exc))
     with LOCK:
@@ -247,27 +256,74 @@ def start_job(job, audio, sub):
             return "That audio track isn't available."
         if not s:
             return "That subtitle track is picture-based and can't be read. Pick another one."
+        if sub == -1 and not core().find_whisper():
+            return core().WHISPER_MISSING
+        job.generate = (sub == -1)
 
         def plain(label):
             return re.sub(r"^\d+\.\s*", "", label)
         job.audio_track, job.sub_track = audio, sub
-        job.track_desc = "audio track %d (%s) and subtitle track %d (%s)" % (
-            audio + 1, plain(a[0]["label"]), sub + 1, plain(s[0]["label"]))
+        if job.generate:
+            job.track_desc = "audio track %d (%s) and subtitles made from the audio" % (
+                audio + 1, plain(a[0]["label"]))
+        else:
+            job.track_desc = "audio track %d (%s) and subtitle track %d (%s)" % (
+                audio + 1, plain(a[0]["label"]), sub + 1, plain(s[0]["label"]))
         job.status = "queued"
         job.stage = "Waiting to start"
     WAKE.set()
     return ""
 
 
+def make_subtitles(job, c):
+    """Listen to the chosen audio track and write subtitles (kept, so it's done only once)."""
+    job.srt_path = c.generated_srt_path(job.path)
+    if os.path.isfile(job.srt_path):
+        return
+    job.gen_percent = 0.0
+    job.stage = "Getting ready to make subtitles"
+
+    def progress(step, pct):
+        if step == "download":
+            job.stage = "Downloading the speech model (one time only, about 490 MB): %d%%" % pct
+            job.gen_percent = 0.0
+        elif step == "audio":
+            job.stage = "Reading the audio"
+        else:
+            job.stage = "Listening to the movie and writing subtitles"
+            job.gen_percent = pct
+
+    def keep(proc):
+        job.proc = proc
+    try:
+        c.generate_srt(job.path, job.audio_track, job.srt_path, progress, keep)
+    except Exception as exc:
+        if job.cancel_requested:
+            return
+        msg = str(exc)
+        if msg == c.WHISPER_MISSING:
+            raise UserError("Making subtitles needs whisper.cpp.",
+                            "Open Terminal and run:  brew install whisper-cpp")
+        raise UserError("Couldn't make subtitles for this movie.", msg)
+    finally:
+        job.proc = None
+        job.gen_percent = None
+
+
 def scan(job):
     """Read the chosen subtitle track and find every swear word in it."""
     c = core()
+    if job.generate:
+        make_subtitles(job, c)
+        if job.cancel_requested:
+            return
     job.stage = "Reading the subtitle track"
     job.percent = 2.0
     with tempfile.TemporaryDirectory() as tmp:
-        srt = os.path.join(tmp, "subs.srt")
+        srt = job.srt_path if job.generate else os.path.join(tmp, "subs.srt")
         try:
-            c.extract_srt(job.path, job.sub_track, srt)
+            if not job.generate:
+                c.extract_srt(job.path, job.sub_track, srt)
             cues = c.parse_srt(srt)
         except subprocess.CalledProcessError as exc:
             raise UserError("I couldn't read that subtitle track.",
@@ -331,9 +387,9 @@ def encode(job):
         duration = 0.0
     out = os.path.splitext(job.path)[0] + ".clean.mp4"
     job.out_path = out
-    cmd = [sys.executable, CORE_PATH, job.path,
-           "--audio-track", str(job.audio_track), "--subtitle-track", str(job.sub_track),
+    cmd = [sys.executable, CORE_PATH, job.path, "--audio-track", str(job.audio_track),
            "--lead-pad", str(LEAD_PAD), "--tail-pad", str(TAIL_PAD)]
+    cmd += ["--srt", job.srt_path] if job.generate else ["--subtitle-track", str(job.sub_track)]
     job.status = "encoding"
     job.stage = "Starting export and preparing subtitle tracks"
     job.percent = 5.0
@@ -592,6 +648,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({
                 "jobs": jobs,
                 "ffmpeg_ok": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
+                "whisper_ok": bool(core().find_whisper()) if os.path.isfile(CORE_PATH) else False,
                 "client_idle": idle,
                 "defaults": LAST_OPTS[0],
                 "version": VERSION,
@@ -849,6 +906,7 @@ body.has-jobs .sub{font-size:22px}
 .tech pre{white-space:pre-wrap;font-size:12px;color:var(--dim);background:var(--screen);padding:12px;border-radius:8px;max-height:220px;overflow:auto}
 
 .pick{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}
+.pick .gen-hint{grid-column:1/-1;margin:0}
 .pick label{display:grid;gap:6px;font-size:13.5px;color:var(--dim);min-width:0}
 select{appearance:none;width:100%;background:var(--screen) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%2393A0C2' stroke-width='1.6' fill='none'/%3E%3C/svg%3E") no-repeat right 12px center;
   border:1px solid var(--rule);border-radius:10px;padding:10px 34px 10px 12px;color:var(--ink);text-overflow:ellipsis}
@@ -878,7 +936,7 @@ select{appearance:none;width:100%;background:var(--screen) url("data:image/svg+x
   <section class="screen" id="drop" aria-label="Drop a movie here">
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>
     <p class="sub" id="dropTitle">Drop a movie here</p>
-    <p class="sub-2">MP4 or MKV with English subtitles built in. Your original file is never changed.</p>
+    <p class="sub-2">MP4 or MKV. No subtitles? Clean Cut can make them. Your original file is never changed.</p>
     <button class="btn" id="choose">Choose a movie</button>
   </section>
 
@@ -898,6 +956,7 @@ function api(path, body){
   return fetch(path, o).then(function(r){ if(!r.ok) throw new Error("http " + r.status); return r.json(); });
 }
 var opts = {preview:false};
+var WHISPER_OK = true;
 
 function pad(n){ return (n < 10 ? "0" : "") + n; }
 function clock(s){ s = Math.max(0, Math.round(s)); var h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = s%60;
@@ -971,6 +1030,18 @@ function buildPicker(n, j){
   }
   field("Audio", "pick-audio", j.audio_options, j.audio_default);
   field("Subtitles", "pick-sub", j.sub_options, j.sub_default);
+  var hint = document.createElement("p"); hint.className = "note gen-hint"; n.pick.appendChild(hint);
+  var sel = n.pick.querySelector(".pick-sub");
+  function showHint(){
+    var gen = sel.value === "-1";
+    hint.hidden = !gen && !j.sub_note;
+    if(gen){
+      hint.textContent = (j.sub_note ? j.sub_note + " " : "Clean Cut will listen to the movie and write its own subtitles. ") +
+        "This runs on your Mac and can take a while for a full movie. The first time, it downloads a speech model (about 490 MB)." +
+        (WHISPER_OK ? "" : " It needs whisper.cpp first: open Terminal and run brew install whisper-cpp.");
+    }else hint.textContent = j.sub_note || "";
+  }
+  sel.addEventListener("change", showHint); showHint();
 }
 
 function drawMarks(n, j){
@@ -1015,6 +1086,7 @@ function update(n, j){
 
   var label = STATE[st] || st;
   if(st === "encoding") label = Math.floor(j.percent) + "%" + (j.eta != null ? ", " + eta(j.eta) : "");
+  if(st === "scanning" && j.gen_percent != null) label = "Making subtitles, " + Math.floor(j.gen_percent) + "%";
   if(st === "done" && j.preview) label = "Preview";
   if(st === "done" && j.nothing) label = "Already clean";
   n.state.textContent = label;
@@ -1038,15 +1110,16 @@ function update(n, j){
   var showReel = working || (st === "done" && !j.nothing);
   n.reel.hidden = !showReel; n.scale.hidden = !showReel;
   if(showReel){
-    var scanningNow = st === "scanning" && !(j.mutes || []).length;
+    var making = st === "scanning" && j.gen_percent != null;
+    var scanningNow = st === "scanning" && !making && !(j.mutes || []).length;
     n.reel.classList.toggle("scanning", scanningNow);
-    var pct = st === "done" ? 100 : st === "encoding" ? Math.max(0, Math.min(100, (j.percent - 5) / 94 * 100)) : 0;
+    var pct = st === "done" ? 100 : st === "encoding" ? Math.max(0, Math.min(100, (j.percent - 5) / 94 * 100)) : making ? j.gen_percent : 0;
     n.fill.style.width = scanningNow ? "" : pct + "%";
-    n.playhead.hidden = st !== "encoding";
+    n.playhead.hidden = !(st === "encoding" || making);
     n.playhead.style.left = pct + "%";
     drawMarks(n, j);
     var count = (j.lines || []).length;
-    n.s1.textContent = count ? plural(count, "line", "lines") + " muted, " + secs(j.silenced) + " of silence" : (st === "scanning" ? "Looking for swear words" : "");
+    n.s1.textContent = count ? plural(count, "line", "lines") + " muted, " + secs(j.silenced) + " of silence" : (making ? "Writing subtitles" : st === "scanning" ? "Looking for swear words" : "");
     n.s2.textContent = j.duration ? clock(j.duration) : "";
   }
 
@@ -1070,6 +1143,7 @@ function update(n, j){
 
 function render(state){
   $("#ffbanner").hidden = state.ffmpeg_ok;
+  WHISPER_OK = state.whisper_ok !== false;
   var jobsEl = $("#jobs"), ids = {};
   state.jobs.forEach(function(j){
     ids[j.id] = true;

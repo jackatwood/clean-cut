@@ -16,17 +16,22 @@ Usage:
     python mute_profanity_v3_fixed.py movie.mkv --add-words "frick,heck"
     python mute_profanity_v3_fixed.py movie.mkv --skip-words hell,god
     python mute_profanity_v3_fixed.py movie.mkv --word-only   # mute just the words, not whole lines
+    python mute_profanity_v3_fixed.py movie.mkv --generate-subs  # no usable subtitles: make them from the audio
+    python mute_profanity_v3_fixed.py movie.mkv --srt movie.srt  # use a subtitle file instead of a built-in track
 
 Track numbers are zero-based within their own type: audio track 0 is the first audio
 stream, subtitle track 0 is the first subtitle stream (see --list-tracks).
 """
 import argparse
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.request
 
 # Subtitle timing only says roughly WHEN a word is spoken, so mute a bit early and a bit late.
 LEAD_PAD = 0.60
@@ -335,6 +340,100 @@ def extract_srt(video, sub_index, dest):
          "-map", "0:s:%d" % sub_index, "-c:s", "srt", dest])
 
 
+# --------------------------------------------------------------------------
+# Making subtitles from the audio (for movies with no text subtitles)
+# Uses whisper.cpp (brew install whisper-cpp), which runs on this Mac. The speech
+# model is downloaded once (about 490 MB) and kept in Clean Cut's folder.
+# --------------------------------------------------------------------------
+CLEANCUT_HOME = os.path.expanduser(os.environ.get("MOVIE_MUTER_HOME")
+                                   or "~/Library/Application Support/CleanCut")
+WHISPER_MODEL = "ggml-small.en.bin"
+WHISPER_MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + WHISPER_MODEL
+WHISPER_MISSING = ("Making subtitles needs whisper.cpp. Open Terminal and run:  "
+                   "brew install whisper-cpp")
+
+
+def find_whisper():
+    for p in (shutil.which("whisper-cli"), "/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"):
+        if p and os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def generated_srt_path(video):
+    """Where subtitles made for this movie are kept, so they're only made once."""
+    st = os.stat(video)
+    key = hashlib.sha1(("%s|%d|%d" % (os.path.abspath(video), st.st_size, int(st.st_mtime))).encode()).hexdigest()[:16]
+    return os.path.join(CLEANCUT_HOME, "generated_subs", key + ".srt")
+
+
+def ensure_whisper_model(progress=None):
+    folder = os.path.join(CLEANCUT_HOME, "models")
+    path = os.path.join(folder, WHISPER_MODEL)
+    if os.path.isfile(path) and os.path.getsize(path) > 100 * 1024 * 1024:
+        return path
+    os.makedirs(folder, exist_ok=True)
+    part = path + ".part"
+    req = urllib.request.Request(WHISPER_MODEL_URL, headers={"User-Agent": "CleanCut"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
+            total, got = int(r.headers.get("Content-Length") or 0), 0
+            while True:
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+                got += len(chunk)
+                if progress and total:
+                    progress("download", 100.0 * got / total)
+    except Exception as exc:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise RuntimeError("Couldn't download the speech model. Check your internet connection "
+                           "and try again. (%s)" % exc)
+    os.replace(part, path)
+    return path
+
+
+def generate_srt(video, audio_index, dest, progress=None, on_proc=None):
+    """Listen to one audio track and write English subtitles to dest (an .srt file).
+    progress(step, percent) is called with step "download", "audio" or "transcribe".
+    on_proc(process) receives the whisper process so it can be stopped."""
+    whisper = find_whisper()
+    if not whisper:
+        raise RuntimeError(WHISPER_MISSING)
+    model = ensure_whisper_model(progress)
+    with tempfile.TemporaryDirectory() as tmp:
+        wav = os.path.join(tmp, "audio.wav")
+        if progress:
+            progress("audio", 0.0)
+        run(["ffmpeg", "-y", "-v", "error", "-i", video, "-map", "0:a:%d" % audio_index,
+             "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav])
+        base = os.path.join(tmp, "subs")
+        cmd = [whisper, "-m", model, "-f", wav, "-l", "en", "-osrt", "-of", base,
+               "-ml", "42", "-sow", "-pp"]
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, text=True, errors="replace",
+                                start_new_session=True)
+        if on_proc:
+            on_proc(proc)
+        tail = []
+        for line in proc.stderr:
+            m = re.search(r"progress\s*=\s*(\d+)%", line)
+            if m:
+                if progress:
+                    progress("transcribe", float(m.group(1)))
+            elif line.strip():
+                tail = (tail + [line.strip()])[-6:]
+        if proc.wait() != 0 or not os.path.isfile(base + ".srt"):
+            raise RuntimeError("whisper.cpp couldn't make subtitles:\n" + "\n".join(tail))
+        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        shutil.copyfile(base + ".srt", dest)
+    return dest
+
+
 def parse_srt(path):
     with open(path, encoding="utf-8-sig", errors="replace") as f:
         blocks = re.split(r"\n\s*\n", f.read().replace("\r\n", "\n"))
@@ -346,7 +445,7 @@ def parse_srt(path):
             if m:
                 start = to_seconds(*m.group(1, 2, 3, 4))
                 end = to_seconds(*m.group(5, 6, 7, 8))
-                text = " ".join(lines[i + 1:])
+                text = " ".join(l.strip() for l in lines[i + 1:]).strip()
                 text = re.sub(r"<[^>]+>|\{[^}]*\}", "", text)  # strip tags / ASS overrides
                 cues.append((start, end, text))
                 break
@@ -472,6 +571,9 @@ def main():
                     help="seconds to begin muting before each word's estimated time (default %.2f)" % LEAD_PAD)
     ap.add_argument("--tail-pad", type=float, default=TAIL_PAD,
                     help="seconds to keep muting after each word's estimated time (default %.2f)" % TAIL_PAD)
+    ap.add_argument("--srt", help="read swear words from this subtitle file instead of a built-in track")
+    ap.add_argument("--generate-subs", action="store_true",
+                    help="make English subtitles from the audio (for movies with no text subtitles)")
     ap.add_argument("--word-only", action="store_true",
                     help="mute around each swear word's estimated time instead of the whole subtitle line")
     ap.add_argument("--words", help="text file of words to mute, one per line (REPLACES built-in filter)")
@@ -523,33 +625,58 @@ def main():
 
     if not audio:
         sys.exit("No audio tracks found in this file.")
-    if not any(t["usable"] for t in subs):
-        sys.exit("This movie has no text subtitles built in, so there is nothing to read swear "
-                 "words from." if not subs else
-                 "The subtitles in this file are picture-based (PGS/VobSub), which can't be read as text.")
-
     audio_index = args.audio_track if args.audio_track is not None else suggest_audio(audio)
-    sub_index = args.subtitle_track if args.subtitle_track is not None else suggest_subtitle(subs)
     if not 0 <= audio_index < len(audio):
         sys.exit("--audio-track must be between 0 and %d." % (len(audio) - 1))
-    if not 0 <= sub_index < len(subs):
-        sys.exit("--subtitle-track must be between 0 and %d." % (len(subs) - 1))
-    if not subs[sub_index]["usable"]:
-        sys.exit("Subtitle track %d is picture-based and can't be read as text. Pick another." % sub_index)
+    if args.generate_subs and not args.srt:
+        args.srt = generated_srt_path(args.input)
+        if not os.path.isfile(args.srt):
+            say("STAGE: Making subtitles from the audio")
+            last = [-1]
+
+            def show(step, pct):
+                if step == "download" and int(pct) // 10 != last[0]:
+                    last[0] = int(pct) // 10
+                    say("Downloading the speech model (one time only): %d%%" % pct)
+                elif step == "transcribe":
+                    say("Making subtitles: %d%%" % pct)
+            try:
+                generate_srt(args.input, audio_index, args.srt, show)
+            except (RuntimeError, subprocess.CalledProcessError) as exc:
+                sys.exit(str(exc))
+    if args.srt:
+        sub_index = None
+    elif not any(t["usable"] for t in subs):
+        sys.exit(("This movie has no text subtitles built in." if not subs else
+                  "The subtitles in this file are pictures (PGS/VobSub), which can't be read as text.")
+                 + " Add --generate-subs to make subtitles from the audio.")
+
+    else:
+        sub_index = args.subtitle_track if args.subtitle_track is not None else suggest_subtitle(subs)
+        if not 0 <= sub_index < len(subs):
+            sys.exit("--subtitle-track must be between 0 and %d." % (len(subs) - 1))
+        if not subs[sub_index]["usable"]:
+            sys.exit("Subtitle track %d is picture-based and can't be read as text. Pick another." % sub_index)
     say("Using audio track %d: %s" % (audio_index, audio[audio_index]["label"]))
-    say("Using subtitle track %d: %s" % (sub_index, subs[sub_index]["label"]))
+    if sub_index is None:
+        say("Using subtitles from %s" % args.srt)
+    else:
+        say("Using subtitle track %d: %s" % (sub_index, subs[sub_index]["label"]))
 
     duration = media_duration(args.input)
     with tempfile.TemporaryDirectory() as tmp:
         say("STAGE: Reading the subtitle track")
-        srt_in = os.path.join(tmp, "chosen_subs.srt")
+        srt_in = args.srt or os.path.join(tmp, "chosen_subs.srt")
         try:
-            extract_srt(args.input, sub_index, srt_in)
+            if sub_index is not None:
+                extract_srt(args.input, sub_index, srt_in)
             full_cues = parse_srt(srt_in)
         except subprocess.CalledProcessError as exc:
             sys.exit("Couldn't read subtitle track %d as text: %s" % (sub_index, (exc.stderr or "").strip()[-300:]))
+        except OSError as exc:
+            sys.exit("Couldn't read the subtitle file: %s" % exc)
         if not full_cues:
-            sys.exit("Subtitle track %d has no readable lines. Pick another." % sub_index)
+            sys.exit("The subtitles have no readable lines.")
 
         say("STAGE: Finding swear words")
         hits = find_hits(full_cues, pattern, args.lead_pad, args.tail_pad,
@@ -592,7 +719,7 @@ def main():
         say("Safety subtitle track will contain %d line(s) with swear words; each keeps its "
             "surrounding words and stars out the swear word." % len(safety_cues))
 
-        lang_name = subs[sub_index]["lang"]
+        lang_name = subs[sub_index]["lang"] if sub_index is not None else "eng"
         lang_label = "" if language_name(lang_name) == "Unknown language" else language_name(lang_name) + " "
         full_title = lang_label + "Subtitles - Full Movie (Censored)"
         lang_tag = iso3(lang_name)

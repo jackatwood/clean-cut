@@ -2,7 +2,7 @@
 """
 Clean Cut - a simple, sleek window for mute_profanity_v3_fixed.py
 
-Run it by dropping movies onto Movie Muter.app (built by make_movie_muter_app.sh).
+Run it by dropping movies onto Clean Cut.app (built by Build Clean Cut.command).
 It starts a tiny server that only listens on your own Mac (127.0.0.1) and opens
 a page in your browser. Nothing is uploaded anywhere.
 
@@ -32,7 +32,7 @@ os.environ["PYTHONUNBUFFERED"] = "1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE_PATH = os.path.join(HERE, "mute_profanity_v3_fixed.py")
 APP_DIR = os.environ.get("MOVIE_MUTER_HOME") or os.path.expanduser(
-    "~/Library/Application Support/MovieMuter")
+    "~/Library/Application Support/CleanCut")
 STATE_FILE = os.path.join(APP_DIR, "server.json")
 LEAD_PAD = 0.60  # subtitle timing only says roughly when a word is spoken,
 TAIL_PAD = 0.50  # so mute a little early and a little late
@@ -184,7 +184,7 @@ def fail(job, message, detail=""):
     job.error = message
     job.detail = detail
     job.eta = None
-    notify("Movie Muter", "Couldn't finish " + job.name)
+    notify("Clean Cut", "Couldn't finish " + job.name)
 
 
 def inspect_job(job):
@@ -194,7 +194,7 @@ def inspect_job(job):
                     "Open Terminal and run:  brew install ffmpeg")
     if not os.path.isfile(CORE_PATH):
         return fail(job, "mute_profanity_v3_fixed.py is missing from the app.",
-                    "Rebuild the app with make_movie_muter_app.sh.")
+                    "Rebuild the app by double-clicking Build Clean Cut.command.")
     try:
         c = core()
         try:
@@ -376,7 +376,7 @@ def encode(job):
         job.status = "done"
         job.percent = 100.0
         job.eta = None
-        notify("Movie Muter", "Your clean copy of %s is ready." % job.name)
+        notify("Clean Cut", "Your clean copy of %s is ready." % job.name)
         return
     msg, hint = explain_failure("\n".join(tail))
     fail(job, msg, (hint + "\n\n" if hint else "") + "\n".join(tail[-6:]))
@@ -402,7 +402,7 @@ def run_job(job):
                     "Open Terminal and run:  brew install ffmpeg")
     if not os.path.isfile(CORE_PATH):
         return fail(job, "mute_profanity_v3_fixed.py is missing from the app.",
-                    "Rebuild the app with make_movie_muter_app.sh.")
+                    "Rebuild the app by double-clicking Build Clean Cut.command.")
     try:
         scan(job)
         if job.cancel_requested:

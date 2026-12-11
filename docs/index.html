@@ -202,7 +202,7 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
     <h2>How it works</h2>
     <p class="intro">Drop a movie on the app. A few minutes later there's a clean copy next to it. Your original is never changed.</p>
     <ol class="steps">
-      <li><h3>It reads the subtitles</h3><p>First it uses the English subtitles built into the movie. None? It uses a subtitle file with the movie's name in the same folder and lines it up with the sound. Last resort, it listens to the movie and writes its own.</p></li>
+      <li><h3>It reads the subtitles</h3><p>It uses the English subtitles built into the movie. No subtitles, or only picture subtitles? It listens to the movie and writes its own.</p></li>
       <li><h3>It mutes each bad line</h3><p>Every line with a swear word goes silent for as long as it's on screen. The picture isn't touched, so quality stays the same.</p></li>
       <li><h3>You get two subtitle tracks</h3><p><strong>Full Movie</strong> has every line with swear words starred out. <strong>Mute Context</strong> shows only the muted lines, so you can follow what was said.</p></li>
     </ol>
@@ -235,11 +235,12 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
 <section class="band">
   <div class="wrap">
     <h2>God, Jesus and Christ</h2>
-    <p class="intro">These are muted only when they're used as swear words. Respectful uses stay in the movie.</p>
+    <p class="intro">Every common phrase has its own switch in Settings. They all start muted, so you choose exactly which ones you want to hear.</p>
     <div class="gt">
-      <div class="m"><h3>Muted</h3><ul><li>Oh my God!</li><li>For God's sake</li><li>Jesus Christ!</li><li>I swear to God</li><li>God damn it</li></ul></div>
-      <div><h3>Kept</h3><ul><li>God bless you</li><li>Thank God you're here</li><li>Pray to God</li><li>Jesus loves you</li><li>In God we trust</li></ul></div>
+      <div class="m"><h3>Muted to start</h3><ul><li>Oh my God!</li><li>For God's sake</li><li>Jesus Christ!</li><li>I swear to God</li><li>&hellip;and every other phrase</li></ul></div>
+      <div><h3>Switch to Keep, for example</h3><ul><li>God bless you</li><li>Thank God you're here</li><li>Pray to God</li><li>Jesus loves you</li><li>In God we trust</li></ul></div>
     </div>
+    <p class="intro" style="margin-top:22px">Settings also let you allow any swear word, add your own, mute just the word instead of the whole line, and save as MKV or MP4. &ldquo;Dick&rdquo; with a capital D is left alone as a name.</p>
   </div>
 </section>
 
@@ -302,7 +303,7 @@ var MOVIES = [
   {name:"Lake Weekend.mp4", dur:6120, subs:["Built in: English, MP4 text"], gen:false, fb:"the English subtitles built into the movie",
    lines:[[312,"Oh my ****, look at the size of that fish!"],[1404,"What the **** just happened?"],[2210,"Get that **** off the table."],
           [2251,"****, I left the keys in the boat."],[3880,"****! The canoe is drifting!"],[5012,"Who cares what that **** said?"]]},
-  {name:"Night Shift.mkv", dur:7380, subs:["Built in: English, PGS (pictures, can't be read)"], gen:true, fb:"subtitles made from the audio. Tip: put a subtitle file named like the movie in the same folder to skip this",
+  {name:"Night Shift.mkv", dur:7380, subs:["Built in: English, PGS (pictures, can't be read)"], gen:true, fb:"subtitles made from the audio",
    lines:[[655,"Are you **** kidding me?"],[2930,"This place is a **** mess."],[4410,"Oh ****, he's coming back."],[6702,"Get the **** out of here!"]]},
   {name:"Paper Planes.mp4", dur:5400, subs:["Built in: English, SRT"], gen:false, fb:"the English subtitles built into the movie", lines:[]}
 ];

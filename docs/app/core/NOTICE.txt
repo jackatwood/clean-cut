@@ -1,0 +1,7 @@
+These files are unmodified copies of the ffmpeg.wasm project, which lets Clean Cut run ffmpeg
+inside your web browser.
+
+ffmpeg/  @ffmpeg/ffmpeg 0.12.15  (MIT license)            https://github.com/ffmpegwasm/ffmpeg.wasm
+core/    @ffmpeg/core 0.12.10    (GPL-2.0-or-later)        https://github.com/ffmpegwasm/ffmpeg.wasm
+         built from FFmpeg (https://ffmpeg.org) and the libraries listed in that project.
+Source code for both is available at the links above.

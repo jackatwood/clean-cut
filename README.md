@@ -12,6 +12,20 @@ named after the movie (for example `The Prestige (cleaned).mkv`), with two subti
 Everything runs on your own Mac and your movie is never uploaded. The only thing sent out is
 the movie's name, to IMDb's title search, so the cleaned copy gets the movie's official name.
 
+## Use it online (no install)
+
+**[jackatwood.github.io/clean-cut/app](https://jackatwood.github.io/clean-cut/app/)** runs Clean Cut right in your
+browser. The movie is never uploaded: it's cleaned inside the browser tab and saved to your Downloads.
+
+- It uses the movie's own English subtitles, or a subtitle file you drop along with the movie
+  (`Movie.srt`, `Movie.en.srt`, or a folder with `Subs/English.srt`). The file is checked against the sound
+  and lined up if its timing is off.
+- After the scan you choose which lines with God, Jesus, Christ or Lord to keep, like the Mac app.
+- Settings are kept in your browser. The word list is hidden until you click **Show the word list**, and
+  the words are starred out. "Crap" and "jeez" are never muted.
+- It can't make subtitles from the sound, and it works best for movies up to about 2 GB. For bigger
+  movies or movies with no subtitles, use the Mac app.
+
 ## How it works
 
 1. Drop an MP4 (or MKV) on **Clean Cut.app**, or double-click the app and choose a movie.

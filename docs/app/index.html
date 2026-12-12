@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clean Cut Online: mute the swearing in a movie</title>
+<meta name="description" content="Mute the swear words in a movie, right in your browser. Your movie is never uploaded.">
+<link rel="icon" href="../logo.png">
+<style>
+:root{
+  --night:#0E1528; --screen:#18223D; --screen-hi:#212D4D; --rule:#2C3A60;
+  --ink:#EEF2FB; --dim:#93A0C2; --cut:#3D8BFF; --caption:#FFD23F; --bad:#FF7A85;
+  --display:"Avenir Next Condensed","Avenir Next",-apple-system,sans-serif;
+  --body:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--night);color:var(--ink);font:15px/1.5 var(--body);-webkit-font-smoothing:antialiased;min-height:100vh}
+main{max-width:780px;margin:0 auto;padding:36px 24px 64px}
+button,select{font:inherit;color:inherit}
+[hidden]{display:none !important}
+:focus-visible{outline:2px solid var(--cut);outline-offset:3px;border-radius:6px}
+
+.top{display:flex;align-items:center;gap:14px;margin-bottom:28px}
+.top img{width:44px;height:44px;border-radius:11px;display:block}
+.word{font:800 26px/1 var(--display);letter-spacing:.01em;margin:0}
+.word b{color:var(--cut);font-weight:800}
+.top p{margin:2px 0 0;color:var(--dim);font-size:13.5px}
+
+.banner{border-radius:10px;padding:12px 16px;margin-bottom:16px;background:var(--screen);box-shadow:inset 3px 0 0 var(--caption)}
+.banner code{background:var(--night);padding:1px 6px;border-radius:5px}
+
+/* the drop zone is a movie screen with a subtitle */
+.screen{position:relative;aspect-ratio:16/7;border-radius:14px;
+  background:radial-gradient(120% 90% at 50% 0%, var(--screen-hi), var(--screen) 70%);
+  border:1px solid var(--rule);display:flex;flex-direction:column;align-items:center;justify-content:flex-end;
+  padding:0 24px 34px;overflow:hidden;transition:border-color .2s, transform .2s, aspect-ratio .3s}
+.screen::before{content:"";position:absolute;inset:0;pointer-events:none;
+  background:repeating-linear-gradient(90deg, transparent 0 22px, rgba(255,255,255,.018) 22px 23px)}
+body.dragging .screen{border-color:var(--cut);transform:scale(1.01)}
+body.has-job .screen{aspect-ratio:auto;padding:26px 24px}
+body.has-job .screen .icon{display:none}
+.screen .icon{position:absolute;top:30%;left:50%;translate:-50% -50%;width:72px;height:72px;color:var(--dim);opacity:.45;
+  fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.sub{position:relative;font:700 clamp(22px,3.6vw,32px)/1.2 var(--body);text-align:center;color:#fff;
+  text-shadow:0 2px 0 #000,0 0 6px rgba(0,0,0,.8);margin:0 0 6px}
+body.has-job .sub{font-size:22px}
+.sub-2{position:relative;color:var(--dim);font-size:14px;margin:0 0 18px;text-align:center}
+.btn{border:0;border-radius:999px;padding:10px 20px;font-weight:650;cursor:pointer;background:var(--ink);color:var(--night);position:relative}
+.btn:hover{background:#fff}
+.btn:disabled{opacity:.6;cursor:default}
+.btn.quiet{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 1px var(--rule)}
+.btn.quiet:hover{background:var(--screen-hi)}
+.btn.blue{background:var(--cut);color:#fff}
+.btn.blue:hover{background:#5A9CFF}
+
+.head{display:flex;justify-content:space-between;align-items:baseline;margin:40px 0 12px}
+.head h2{font:700 20px var(--display);margin:0}
+.link{background:none;border:0;color:var(--dim);cursor:pointer;padding:0}
+.link:hover{color:var(--ink)}
+
+.job{border-top:1px solid var(--rule);padding:22px 0 24px}
+.job-top{display:flex;justify-content:space-between;gap:16px;align-items:baseline}
+.title{font:700 22px/1.2 var(--display);margin:0;overflow-wrap:anywhere}
+.state{font-size:13.5px;color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
+.job[data-status="done"] .state{color:var(--ink)}
+.job[data-status="failed"] .state{color:var(--bad)}
+.note{color:var(--dim);margin:6px 0 0;font-size:14px}
+.note.bad{color:var(--ink)}
+
+/* the timeline: the whole movie, with yellow marks where it goes quiet */
+.reel{position:relative;height:34px;margin:18px 0 8px;border-radius:6px;background:var(--screen);overflow:hidden}
+.reel .fill{position:absolute;inset:0 auto 0 0;background:var(--screen-hi);transition:width .6s linear}
+.reel .playhead{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--cut);box-shadow:0 0 10px var(--cut);transition:left .6s linear}
+.reel i{position:absolute;top:7px;bottom:7px;min-width:3px;border-radius:2px;background:var(--caption)}
+.reel.scanning .fill{width:30%;animation:scan 1.4s ease-in-out infinite alternate}
+@keyframes scan{from{transform:translateX(-100%)}to{transform:translateX(330%)}}
+.scale{display:flex;justify-content:space-between;gap:12px;color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums}
+
+.lines-box summary{cursor:pointer;color:var(--dim);margin-top:14px;font-size:14px}
+.lines-box summary:hover{color:var(--ink)}
+.lines{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:2px;max-height:340px;overflow:auto}
+.lines li{display:grid;grid-template-columns:64px 1fr;gap:12px;padding:8px 12px;border-radius:8px;background:var(--screen)}
+.lines time{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums;padding-top:2px}
+.lines span{font-weight:600}
+.lines mark{background:none;color:var(--caption);letter-spacing:.08em}
+.tech summary{cursor:pointer;color:var(--dim);margin-top:12px;font-size:13px}
+.tech pre{white-space:pre-wrap;font-size:12px;color:var(--dim);background:var(--screen);padding:12px;border-radius:8px;max-height:220px;overflow:auto}
+
+.pick{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}
+.pick .gen-hint{grid-column:1/-1;margin:0}
+.pick label{display:grid;gap:6px;font-size:13.5px;color:var(--dim);min-width:0}
+select{appearance:none;width:100%;background:var(--screen) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%2393A0C2' stroke-width='1.6' fill='none'/%3E%3C/svg%3E") no-repeat right 12px center;
+  border:1px solid var(--rule);border-radius:10px;padding:10px 34px 10px 12px;color:var(--ink);text-overflow:ellipsis}
+.acts{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
+.acts:empty{display:none}
+.foot{margin-top:44px;color:var(--dim);font-size:13px}
+/* ---- God / Jesus / Christ review ---- */
+.review{margin-top:16px;border:1px solid var(--rule);border-radius:14px;padding:16px 18px;background:var(--screen)}
+.rv-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.rv-head b{font-family:var(--display);font-size:20px;font-weight:700}
+.rv-note{color:var(--dim);font-size:13.5px;margin:4px 0 10px}
+.rv-list{list-style:none;margin:0;padding:0;max-height:420px;overflow:auto}
+.rv-list li{display:grid;grid-template-columns:58px 1fr auto;gap:12px;align-items:center;padding:10px 4px;border-top:1px solid var(--rule)}
+.rv-list li:first-child{border-top:0}
+.rv-list time{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
+.rv-line{font-weight:600}
+.rv-line mark{background:none;color:var(--caption);border-bottom:2px solid var(--caption)}
+.rv-line mark.swear{color:var(--bad);border-color:var(--bad)}
+.rv-list li.kept .rv-line mark.holy{color:var(--cut);border-color:var(--cut)}
+.rv-list small{display:block;color:var(--dim);font-size:12px;margin-top:3px}
+
+/* ---- settings ---- */
+.top .gear{margin-left:auto;display:inline-flex;align-items:center;gap:8px;padding:9px 16px}
+.gear svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+body.in-settings #drop, body.in-settings #job, body.in-settings .foot, body.in-settings .gear, body.in-settings .private{display:none !important}
+.settings{animation:rise .25s ease-out}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.set-top{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:18px}
+.set-top h2{font-family:var(--display);font-size:40px;line-height:1;margin:0;letter-spacing:-.01em;font-weight:700}
+.set-top p{margin:6px 0 0;color:var(--dim);font-size:14px}
+.card{background:var(--screen);border:1px solid var(--rule);border-radius:16px;padding:20px 22px;margin-bottom:16px}
+.card-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.card h3{font-family:var(--display);font-size:22px;margin:0;font-weight:700;letter-spacing:.01em}
+.card-note{color:var(--dim);font-size:14px;margin:6px 0 10px;line-height:1.5}
+.bulk{display:flex;gap:14px}
+.rows{display:grid;grid-template-columns:1fr 1fr;column-gap:22px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:11px 0;border-top:1px solid var(--rule)}
+.rows .row:nth-child(-n+2){border-top:0}
+.row > div:first-child{min-width:0}
+.row b{display:block;font-weight:650}
+.row small{display:block;color:var(--dim);font-size:12.5px;margin-top:2px;line-height:1.4}
+.row q{display:block;color:var(--caption);font-size:13px;margin-top:3px;font-style:italic;quotes:"\201C" "\201D"}
+.group-name{font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);margin:18px 0 2px}
+.group-name:first-child{margin-top:4px}
+.seg{display:inline-flex;flex:none;background:var(--night);border-radius:999px;padding:3px;gap:2px}
+.seg button{border:0;background:transparent;color:var(--dim);font:inherit;font-size:13px;font-weight:650;padding:6px 13px;border-radius:999px;cursor:pointer;transition:background .15s,color .15s}
+.seg button:hover{color:var(--ink)}
+.seg button[aria-pressed="true"]{background:var(--cut);color:#fff}
+.seg button.mute[aria-pressed="true"]{background:var(--caption);color:#1A1405}
+.switch{position:relative;flex:none;width:46px;height:28px}
+.switch input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.switch span{position:absolute;inset:0;border-radius:999px;background:var(--night);border:1px solid var(--rule);transition:background .15s;pointer-events:none}
+.switch span::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:var(--dim);transition:transform .15s,background .15s}
+.switch input:checked + span{background:var(--cut);border-color:var(--cut)}
+.switch input:checked + span::after{transform:translateX(18px);background:#fff}
+.switch input:focus-visible + span{outline:2px solid var(--caption);outline-offset:2px}
+.field{width:100%;background:var(--night);border:1px solid var(--rule);border-radius:10px;padding:11px 13px;color:var(--ink);font:inherit}
+.field:focus{outline:2px solid var(--cut);outline-offset:1px}
+.slider{display:flex;align-items:center;gap:12px;flex:none}
+.slider input{width:150px;accent-color:var(--cut)}
+.slider output{min-width:52px;text-align:right;font-variant-numeric:tabular-nums;font-weight:650}
+.reset-line{text-align:center;margin:8px 0 0}
+@media (max-width:640px){ .rows{grid-template-columns:1fr} .rows .row:nth-child(2){border-top:1px solid var(--rule)} .row{flex-wrap:wrap} }
+@media (max-width:560px){ .pick{grid-template-columns:1fr} .screen{aspect-ratio:4/3} }
+@media (prefers-reduced-motion:reduce){ *{transition:none !important;animation:none !important} }
+
+.word small{font:600 12px var(--body);letter-spacing:.14em;text-transform:uppercase;color:var(--caption);margin-left:10px;vertical-align:middle}
+.top p.word{font:800 26px/1 var(--display);color:var(--ink);margin:0}
+.top a.mac{color:var(--dim);font-size:13.5px;text-decoration:none;margin-left:auto}
+.top a.mac:hover{color:var(--ink)}
+.top .gear{margin-left:14px}
+#job{margin-top:28px;border-top:0;padding-top:0}
+.note.warn{color:var(--caption)}
+.private{display:flex;gap:10px;align-items:flex-start;margin:16px 2px 0;color:var(--dim);font-size:13.5px}
+.private svg{flex:none;width:18px;height:18px;margin-top:1px;fill:none;stroke:var(--cut);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.toast{position:fixed;left:50%;bottom:26px;translate:-50% 20px;opacity:0;background:var(--ink);color:var(--night);padding:10px 18px;border-radius:999px;font-weight:600;font-size:14px;transition:opacity .2s,translate .2s;pointer-events:none;z-index:9}
+.toast.show{opacity:1;translate:-50% 0}
+.toast.bad{background:var(--bad);color:#2A0508}
+.rv-line small{display:block}
+</style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <img src="../logo.png" alt="">
+    <div>
+      <p class="word">Clean <b>Cut</b><small>Online</small></p>
+      <p>Mutes the swearing. Keeps the movie.</p>
+    </div>
+    <a class="mac" href="../">Get the Mac app</a>
+    <button class="btn quiet gear" id="gear" type="button" aria-label="Settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Settings</button>
+  </header>
+
+  <div class="banner" id="nosupport" hidden>This browser can’t run Clean Cut. Try a recent Chrome, Edge, Firefox or Safari on a computer.</div>
+
+  <section class="screen" id="drop">
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M7 5v4M12 5v4M17 5v4"/></svg>
+    <p class="sub">Drop a movie here</p>
+    <p class="sub-2">MP4 or MKV with English subtitles built in, or drop its .srt subtitle file along with it.</p>
+    <button class="btn" id="choose" type="button">Choose a movie</button>
+    <input type="file" id="picker" accept="video/*,.mkv,.srt,.vtt,.ass,.ssa" multiple hidden>
+    <input type="file" id="subPicker" accept=".srt,.vtt,.ass,.ssa" hidden>
+  </section>
+  <p class="private"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+    <span>Your movie never leaves your computer. Clean Cut runs inside this browser tab, and nothing is uploaded.</span></p>
+
+  <section class="job" id="job" hidden aria-live="polite"></section>
+  <section class="settings" id="settings" hidden></section>
+
+  <p class="foot">Works best for movies up to about 2 GB, in Chrome, Edge, Firefox or Safari on a computer. For bigger movies, or movies with no subtitles at all, use the <a href="../" style="color:inherit">Mac app</a>, which can also make subtitles from the sound.</p>
+</main>
+<div class="toast" id="toast" role="status"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

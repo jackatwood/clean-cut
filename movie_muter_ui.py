@@ -460,11 +460,13 @@ def scan(job):
         try:
             track = job.sub_tracks[job.sub_track] if not job.srt_path else None
             if track and track["picture"]:
+                srt = os.path.join(APP_DIR, "job-%s-pictures.srt" % job.id)
                 def seen(text):
                     checkpoint(job)
                     job.stage = text
                 job.stage = "Reading the words in the picture subtitles"
                 c.read_picture_subs(job.path, job.sub_track, track["codec"], srt, seen)
+                job.srt_path = srt   # saving uses these words instead of reading the pictures again
                 job.sub_note = ("The words were read from picture subtitles. A word can be misread now and then, "
                                 "so check the muted lines.")
             elif not job.srt_path:
@@ -490,7 +492,7 @@ def scan(job):
     job.cue_list = cues
     job.cues = len(cues)
     pattern = c.build_pattern(settings=job.settings)
-    job.religious = c.religious_lines(cues, pattern)
+    job.religious = c.caught_lines(cues, pattern)   # every caught word, for the review step
     for r in job.religious:
         r["text"] = cues[r["i"]][2]
     job.keep = []
@@ -515,22 +517,24 @@ def work_out_mutes(job, c, pattern=None):
     merged = c.merge([(start, end) for start, end, _ in hits])
     job.silenced = sum(end - start for start, end in merged)
     job.mutes = [[round(a, 2), round(b, 2)] for a, b in merged]
-    job.lines = [[round(a, 2), c.censor(text, pattern, i in keep)] for i, (a, b, text) in enumerate(cues)
-                 if pattern.search(text, i in keep)]
+    job.lines = [[round(a, 2), c.censor(text, pattern, keep.get(i, False))] for i, (a, b, text) in enumerate(cues)
+                 if pattern.search(text, keep.get(i, False))]
 
 
-def review_job(job, keep_ids):
-    """The person decided which God / Jesus / Christ lines to keep: export the movie."""
+def review_job(job, keep):
+    """The person decided which caught words to keep: export the movie.
+    keep: [[line number, [words to keep]], ...]."""
     with LOCK:
         if job is None or job.status != "review":
             return "That movie isn't waiting for this choice."
-        ids = set()
-        for x in keep_ids or []:
+        chosen = {}
+        for item in keep or []:
             try:
-                ids.add(int(x))
-            except (TypeError, ValueError):
+                chosen[int(item[0])] = [str(w).lower() for w in item[1]][:50]
+            except (TypeError, ValueError, IndexError):
                 pass
-        job.keep = [[r["i"], r["text"]] for r in job.religious if r["i"] in ids]
+        job.keep = [[r["i"], r["text"], chosen[r["i"]]] for r in job.religious
+                    if chosen.get(r["i"])]
         work_out_mutes(job, core())
         job.export_next = True
         job.status = "queued"
@@ -625,7 +629,8 @@ def encode(job):
                 tail = tail[-14:]
     rc = proc.wait()
     job.proc = None
-    for f in (snap, keep_file):
+    pics = job.srt_path if job.srt_path and job.srt_path.endswith("-pictures.srt") else None
+    for f in (snap, keep_file) + ((pics,) if pics else ()):
         try:
             os.remove(f)
         except OSError:
@@ -685,7 +690,7 @@ def run_job(job):
             checkpoint(job)
             if job.religious and not job.opts.get("preview"):
                 job.status = "review"
-                job.stage = "Choose which God, Jesus, Christ and Lord lines to keep"
+                job.stage = "Check the words Clean Cut caught"
                 return
         if not job.hits:
             job.nothing = True
@@ -1192,6 +1197,19 @@ select{appearance:none;width:100%;background:var(--screen) url("data:image/svg+x
 .rv-line mark{background:none;color:var(--caption);border-bottom:2px solid var(--caption)}
 .rv-line mark.swear{color:var(--bad);border-color:var(--bad)}
 .rv-list li.kept .rv-line mark.holy{color:var(--cut);border-color:var(--cut)}
+.rv-chips{display:flex;flex-wrap:wrap;gap:8px;margin:2px 0 12px}
+.rv-chip{display:inline-flex;align-items:baseline;gap:6px;border:0;border-radius:999px;padding:6px 12px;cursor:pointer;font:inherit;font-weight:650;
+  background:rgba(255,107,107,.14);color:var(--bad);box-shadow:inset 0 0 0 1px rgba(255,107,107,.35);transition:background .15s,color .15s}
+.rv-chip small{font-size:12px;opacity:.75;font-weight:600}
+.rv-chip[data-state="keep"]{background:rgba(61,139,255,.16);color:var(--cut);box-shadow:inset 0 0 0 1px rgba(61,139,255,.45)}
+.rv-chip[data-state="some"]{background:var(--screen-hi);color:var(--ink);box-shadow:inset 0 0 0 1px var(--rule)}
+.rv-list li{grid-template-columns:58px 1fr}
+.rv-word{font:inherit;font-weight:700;border:0;cursor:pointer;padding:1px 7px;margin:0 1px;border-radius:7px;
+  background:rgba(255,107,107,.16);color:var(--bad);text-decoration:line-through;text-decoration-thickness:2px;transition:background .15s,color .15s,transform .1s}
+.rv-word:hover{transform:translateY(-1px)}
+.rv-word.holy{background:rgba(255,206,84,.16);color:var(--caption)}
+.rv-word[data-keep="true"]{background:rgba(61,139,255,.18);color:var(--cut);text-decoration:none}
+.rv-word:focus-visible{outline:2px solid var(--cut);outline-offset:2px}
 .rv-list small{display:block;color:var(--dim);font-size:12px;margin-top:3px}
 
 /* ---- settings ---- */
@@ -1256,7 +1274,7 @@ body.in-settings #drop, body.in-settings #listHead, body.in-settings #jobs, body
 
     <div class="card">
       <div class="card-head"><h3>Words to mute</h3></div>
-      <p class="card-note" id="wordsNote">Every swear word is muted. God, Jesus, Christ and Lord are handled after each scan, line by line.</p>
+      <p class="card-note" id="wordsNote">Every swear word is muted. After each scan you see every word Clean Cut caught (God, Jesus, Christ and Lord too) and can keep any of them.</p>
       <button class="btn quiet" type="button" id="toggleWords">Show the word list</button>
       <div id="wordList" hidden>
         <div class="bulk" style="margin:14px 0 4px"><button class="link" data-bulk="words:mute">Mute all</button><button class="link" data-bulk="words:allow">Allow all</button></div>
@@ -1458,47 +1476,78 @@ function drawMarks(n, j){
 }
 
 function buildReview(n, j){
-  var items = j.religious || [];
+  var items = j.religious || [], total = 0, counts = {};
+  items.forEach(function(r){ r.parts.forEach(function(p){ if(p[1]){ total++; var k = p[0].toLowerCase(); counts[k] = (counts[k] || 0) + 1; } }); });
   n.review.innerHTML =
-    '<div class="rv-head"><b>' + plural(items.length, "line has", "lines have") + ' God, Jesus, Christ or Lord</b>' +
+    '<div class="rv-head"><b>Clean Cut caught ' + plural(total, "word", "words") + ' in ' + plural(items.length, "line", "lines") + '</b>' +
     '<span class="bulk"><button class="link" data-all="mute">Mute all</button><button class="link" data-all="keep">Keep all</button></span></div>' +
-    '<p class="rv-note">All are set to Mute. Switch any you want to hear to Keep.</p><ul class="rv-list"></ul>';
-  var list = n.review.querySelector(".rv-list");
+    '<p class="rv-note">Every word is set to Mute. Click a word to keep it, so it isn’t muted or starred out. Click a word in the top row to switch it everywhere.</p>' +
+    '<div class="rv-chips"></div><ul class="rv-list"></ul>';
+  var list = n.review.querySelector(".rv-list"), chips = n.review.querySelector(".rv-chips");
+  Object.keys(counts).sort(function(a, b){ return counts[b] - counts[a] || (a < b ? -1 : 1); }).forEach(function(k){
+    var c = document.createElement("button"); c.type = "button"; c.className = "rv-chip"; c.dataset.word = k;
+    c.innerHTML = '<span></span><small></small>'; c.firstChild.textContent = k; c.lastChild.textContent = "×" + counts[k];
+    c.addEventListener("click", function(){
+      var ws = list.querySelectorAll('.rv-word[data-word="' + CSS.escape(k) + '"]'), anyMuted = false;
+      [].forEach.call(ws, function(w){ if(w.dataset.keep !== "true") anyMuted = true; });
+      [].forEach.call(ws, function(w){ setWord(w, anyMuted); });
+      paintReview(n);
+    });
+    chips.appendChild(c);
+  });
   items.forEach(function(r){
     var li = document.createElement("li");
     var t = document.createElement("time"); t.textContent = clock(r.start);
     var mid = document.createElement("div"), line = document.createElement("span"); line.className = "rv-line";
     r.parts.forEach(function(p){
       if(!p[1]){ line.appendChild(document.createTextNode(p[0])); return; }
-      var m = document.createElement("mark"); m.className = p[1]; m.textContent = p[0]; line.appendChild(m);
+      var w = document.createElement("button"); w.type = "button"; w.className = "rv-word " + p[1];
+      w.dataset.word = p[0].toLowerCase(); w.textContent = p[0];
+      w.addEventListener("click", function(){ setWord(w, w.dataset.keep !== "true"); paintReview(n); });
+      setWord(w, false);
+      line.appendChild(w);
     });
-    mid.appendChild(line);
-    if(r.also.length && j.whole_line){
-      var sm = document.createElement("small");
-      sm.textContent = "This line stays silent anyway because it also has: " + r.also.join(", ") + ". Keep only shows the word in the subtitles.";
-      mid.appendChild(sm);
-    }
-    var seg = document.createElement("div"); seg.className = "seg"; seg.dataset.i = r.i; seg.dataset.keep = "false";
-    seg.setAttribute("role", "group"); seg.setAttribute("aria-label", "Line at " + clock(r.start));
-    [["mute","Mute"],["keep","Keep"]].forEach(function(c){
-      var b = document.createElement("button"); b.type = "button"; b.textContent = c[1]; b.dataset.v = c[0];
-      if(c[0] === "mute") b.className = "mute";
-      b.addEventListener("click", function(){ setKeep(seg, c[0] === "keep"); });
-      seg.appendChild(b);
-    });
-    setKeep(seg, false);
-    li.appendChild(t); li.appendChild(mid); li.appendChild(seg); list.appendChild(li);
+    var sm = document.createElement("small"); sm.className = "rv-why";
+    mid.appendChild(line); mid.appendChild(sm);
+    li.dataset.i = r.i;
+    li.appendChild(t); li.appendChild(mid); list.appendChild(li);
   });
   [].forEach.call(n.review.querySelectorAll("[data-all]"), function(b){
     b.addEventListener("click", function(){
-      [].forEach.call(list.querySelectorAll(".seg"), function(seg){ setKeep(seg, b.dataset.all === "keep"); });
+      [].forEach.call(list.querySelectorAll(".rv-word"), function(w){ setWord(w, b.dataset.all === "keep"); });
+      paintReview(n);
     });
   });
+  n.reviewWholeLine = j.whole_line;
+  paintReview(n);
 }
-function setKeep(seg, keep){
-  seg.dataset.keep = keep ? "true" : "false";
-  [].forEach.call(seg.children, function(b){ b.setAttribute("aria-pressed", (b.dataset.v === "keep") === keep ? "true" : "false"); });
-  var li = seg.closest("li"); if(li) li.classList.toggle("kept", keep);
+function setWord(w, keep){
+  w.dataset.keep = keep ? "true" : "false";
+  w.setAttribute("aria-pressed", keep ? "true" : "false");
+  w.title = keep ? "Kept: click to mute" : "Muted: click to keep";
+}
+function paintReview(n){
+  [].forEach.call(n.review.querySelectorAll(".rv-list li"), function(li){
+    var ws = li.querySelectorAll(".rv-word"), kept = 0;
+    [].forEach.call(ws, function(w){ if(w.dataset.keep === "true") kept++; });
+    li.classList.toggle("kept", kept === ws.length);
+    var why = li.querySelector(".rv-why");
+    why.textContent = (kept && kept < ws.length && n.reviewWholeLine) ? "This line still goes silent for the other word. The kept word won’t be starred out." : "";
+  });
+  [].forEach.call(n.review.querySelectorAll(".rv-chip"), function(c){
+    var ws = n.review.querySelectorAll('.rv-word[data-word="' + CSS.escape(c.dataset.word) + '"]'), kept = 0;
+    [].forEach.call(ws, function(w){ if(w.dataset.keep === "true") kept++; });
+    c.dataset.state = kept === 0 ? "mute" : kept === ws.length ? "keep" : "some";
+  });
+}
+function reviewChoice(card){
+  var out = [];
+  [].forEach.call(card.querySelectorAll(".review .rv-list li"), function(li){
+    var words = [];
+    [].forEach.call(li.querySelectorAll('.rv-word[data-keep="true"]'), function(w){ if(words.indexOf(w.dataset.word) < 0) words.push(w.dataset.word); });
+    if(words.length) out.push([Number(li.dataset.i), words]);
+  });
+  return out;
 }
 
 function drawLines(n, j){
@@ -1540,7 +1589,7 @@ function update(n, j){
   if(st === "probing") note = "Reading the movie’s audio and subtitle tracks.";
   else if(st === "choose") note = "Clean Cut reads the subtitles to find swear words, then mutes them in the audio.";
   else if(st === "queued") note = "Starts when the movie ahead of it finishes.";
-  else if(st === "review") note = (j.sub_note ? j.sub_note + " " : "") + "Scan finished. Before saving, choose which lines with God, Jesus, Christ or Lord to keep.";
+  else if(st === "review") note = (j.sub_note ? j.sub_note + " " : "") + "Scan finished. Before saving, check the words Clean Cut caught.";
   else if(st === "scanning") note = j.stage || "Reading the subtitles.";
   else if(st === "failed"){
     var parts = (j.detail || "").split("\n\n"), first = parts[0] || "";
@@ -1611,7 +1660,7 @@ function paintAll(){
   [].forEach.call(document.querySelectorAll(".seg[data-kind]"), function(seg){ paintSeg(seg, SET[seg.dataset.kind][seg.dataset.id]); });
   var allowed = Object.keys(SET.words).filter(function(k){ return SET.words[k] === "allow"; }).length;
   $("#wordsNote").textContent = "Every swear word is muted" + (allowed ? ", except " + allowed + (allowed === 1 ? " group" : " groups") + " you allowed" : "") +
-    ". God, Jesus, Christ and Lord are handled after each scan, line by line.";
+    ". After each scan you see every word Clean Cut caught (God, Jesus, Christ and Lord too) and can keep any of them.";
   $("#dickName").checked = SET.dick_name;
   $("#keepSubs").checked = SET.keep_original_subs;
   $("#extraWords").value = SET.extra_words.join(", ");
@@ -1690,7 +1739,7 @@ $("#jobs").addEventListener("click", function(e){
     return;
   }
   if(act === "review"){
-    var keep = [].map.call(card.querySelectorAll('.review .seg[data-keep="true"]'), function(x){ return Number(x.dataset.i); });
+    var keep = reviewChoice(card);
     b.disabled = true;
     api("/api/review", {id:id, keep:keep}).then(function(r){
       if(!r.ok){ b.disabled = false; toast(r.error || "Couldn’t continue. Try again.", true); }

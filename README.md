@@ -21,20 +21,21 @@ the movie's name, to IMDb's title search, so the cleaned copy gets the movie's o
    2. **A subtitle file** that goes with the movie (see below).
    3. **Made from the audio:** see below. This is the last resort because it's the slowest.
 3. It scans the subtitles for swear words.
-4. If any lines have God, Jesus, Christ or Lord, it lists them so you can choose (see below).
+4. It shows you every word it caught, so you can keep any of them (see below).
 5. Each subtitle line that contains a swear word is silenced for as long as it is on screen.
 6. A new file, `<Movie Name> (cleaned).mkv` (or `.mp4`, see Settings), is saved next to the original. The video isn't
    re-encoded, so quality is unchanged and it finishes quickly.
 
 MKV files play in VLC, IINA, Infuse, Plex and most TVs, but not in QuickTime Player.
 
-## God, Jesus, Christ and Lord
+## Checking the words before saving
 
-After the scan, Clean Cut lists every line in the movie that has God, Jesus, Christ
-(including "Chrissake") or Lord in it,
-with the word highlighted. **They're all set to Mute.** Switch any line you want to hear to
-**Keep** (or use Keep all), then click **Save the clean copy**. A kept line isn't silenced
-and its words aren't starred out in the subtitles. "Jeez", "Geez" and "crap" are never muted.
+After the scan, Clean Cut shows every line with a word it caught, God, Jesus, Christ
+(including "Chrissake") and Lord included, with each caught word as a button. **They all start on
+Mute.** Click a word to keep it, or click a word in the row at the top to switch it everywhere
+(Mute all and Keep all work too). Then click **Save the clean copy**. A kept word isn't starred
+out in the subtitles, and a line with only kept words isn't silenced. If a line also has a word
+you left on Mute, the line still goes silent. "Jeez", "Geez" and "crap" are never muted.
 
 ## Using your own subtitle file
 

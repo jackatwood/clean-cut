@@ -127,10 +127,14 @@ class ProfanityFilter:
         self.dick_name = dick_name
 
     def _kept(self, m, text, keep_holy):
+        """keep_holy: True keeps God/Jesus/Christ/Lord in this line; a set of lowercase
+        words keeps exactly those words (chosen in the app's review step)."""
         word = m.group(0)
         if self.dick_name and _DICK_NAME_RE.fullmatch(word) and not text.isupper():
             return True
-        return keep_holy and is_holy(word)
+        if isinstance(keep_holy, (set, frozenset)):
+            return word.lower() in keep_holy
+        return bool(keep_holy) and is_holy(word)
 
     def finditer(self, text, keep_holy=False):
         return [m for m in self.pattern.finditer(text) if not self._kept(m, text, keep_holy)]
@@ -171,18 +175,51 @@ def religious_lines(cues, pattern):
     return out
 
 
+def caught_lines(cues, pattern):
+    """Every subtitle line with a word the filter caught, for the person to keep or mute word
+    by word. Each: {"i": line number, "start": seconds, "parts": [[text, kind]...]}, where
+    kind is "holy" (God, Jesus, Christ, Lord), "swear", or "" for plain text."""
+    out = []
+    for i, (start, end, text) in enumerate(cues):
+        found = pattern.finditer(text)
+        if not found:
+            continue
+        parts, last = [], 0
+        for m in found:
+            if m.start() > last:
+                parts.append([text[last:m.start()], ""])
+            parts.append([m.group(0), "holy" if is_holy(m.group(0)) else "swear"])
+            last = m.end()
+        if last < len(text):
+            parts.append([text[last:], ""])
+        out.append({"i": i, "start": round(start, 2), "parts": parts})
+    return out
+
+
 def kept_lines(cues, keep):
-    """keep: [[line number, line text], ...] chosen in the app. Returns the line numbers whose
-    text still matches (so a list made for other subtitles can't keep the wrong lines)."""
-    good = set()
+    """keep: chosen in the app, [[line number, line text, [words to keep]], ...] (or the older
+    [[line number, line text]], which keeps God/Jesus/Christ/Lord). Returns {line number: what
+    to keep} for lines whose text still matches, so a list made for other subtitles can't
+    keep the wrong lines."""
+    good = {}
     for item in keep or []:
         try:
             i, text = int(item[0]), str(item[1])
         except (TypeError, ValueError, IndexError):
             continue
-        if 0 <= i < len(cues) and cues[i][2] == text:
-            good.add(i)
+        if not (0 <= i < len(cues) and cues[i][2] == text):
+            continue
+        if len(item) > 2 and isinstance(item[2], list):
+            good[i] = frozenset(str(w).lower() for w in item[2])
+        else:
+            good[i] = True
     return good
+
+
+def _kept_in(keep, i):
+    if isinstance(keep, dict):
+        return keep.get(i, False)
+    return i in keep
 
 
 TIME_RE = re.compile(
@@ -1317,11 +1354,11 @@ def cue_hits(start, end, text, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD,
 
 def find_hits(cues, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD, whole_line=WHOLE_LINE,
               line_pad=LINE_PAD, keep=()):
-    """keep: line numbers where God, Jesus, Christ and Lord are kept (see kept_lines)."""
+    """keep: what's kept in each line, from kept_lines."""
     hits = []
     for i, (start, end, text) in enumerate(cues):
         hits += cue_hits(start, end, text, pattern, lead_pad, tail_pad, whole_line, line_pad,
-                         i in keep)
+                         _kept_in(keep, i))
     return sorted(hits)
 
 
@@ -1536,11 +1573,11 @@ def main():
             sys.exit("The subtitles have no readable lines.")
 
         say("STAGE: Finding swear words")
-        keep = set()
+        keep = {}
         if args.keep_religious:
             with open(args.keep_religious, encoding="utf-8") as f:
                 keep = kept_lines(full_cues, json.load(f))
-            say("Keeping God/Jesus/Christ in %d line(s), as chosen." % len(keep))
+            say("Keeping words in %d line(s), as chosen." % len(keep))
         hits = find_hits(full_cues, pattern, args.lead_pad, args.tail_pad,
                          whole_line=settings["whole_line"] and not args.word_only,
                          line_pad=settings["line_pad"], keep=keep)
@@ -1564,7 +1601,7 @@ def main():
 
         say("STAGE: Preparing subtitle tracks")
         full_srt = os.path.join(tmp, "full_movie_clean_subs.srt")
-        write_srt([(a, b, censor(text, pattern, i in keep)) for i, (a, b, text) in enumerate(full_cues)],
+        write_srt([(a, b, censor(text, pattern, keep.get(i, False))) for i, (a, b, text) in enumerate(full_cues)],
                   full_srt)
 
         # Safety track: ONLY the lines that contain a swear word, with the word starred out
@@ -1572,9 +1609,9 @@ def main():
         safety_cues = []
         seen = set()
         for i, (a, b, text) in enumerate(full_cues):
-            if not pattern.search(text, i in keep):
+            if not pattern.search(text, keep.get(i, False)):
                 continue
-            cue = (round(a, 2), round(b, 2), censor(text, pattern, i in keep))
+            cue = (round(a, 2), round(b, 2), censor(text, pattern, keep.get(i, False)))
             if cue not in seen:
                 seen.add(cue)
                 safety_cues.append((a, b, cue[2]))
@@ -1592,8 +1629,18 @@ def main():
             sys.exit("The cleaned copy would replace the original. Pick another name with -o.")
         is_mp4 = output.lower().endswith((".mp4", ".m4v", ".mov"))
         cmd = ["ffmpeg", "-y", "-i", args.input, "-i", full_srt, "-i", context_srt,
-               "-filter_complex_script", graph_file, "-map", "0:v?", "-map", "[a0]",
-               "-map", "1:0", "-map", "2:0"]
+               "-filter_complex_script", graph_file]
+        # Only real video tracks: rips often hide a logo or cover picture as a second "video"
+        # track (an attached JPEG), which confuses players if it's copied over.
+        videos, has_video = [s for s in streams if s.get("codec_type") == "video"], False
+        for k, v in enumerate(videos):
+            tags = {key.lower(): val for key, val in (v.get("tags") or {}).items()}
+            if (v.get("disposition") or {}).get("attached_pic") or "filename" in tags or "mimetype" in tags \
+                    or v.get("codec_name") in ("mjpeg", "png", "bmp", "gif"):
+                continue
+            cmd += ["-map", "0:v:%d" % k]
+            has_video = True
+        cmd += ["-map", "[a0]", "-map", "1:0", "-map", "2:0"]
         if args.keep_subs:
             if is_mp4:   # MP4 can only hold text subtitles
                 for t in subs:
@@ -1613,7 +1660,10 @@ def main():
                 "-metadata:s:s:0", "language=" + lang_tag, "-disposition:s:0", "default",
                 "-metadata:s:s:1", "title=Mute Context",
                 "-metadata:s:s:1", "handler_name=Mute Context",
-                "-metadata:s:s:1", "language=" + lang_tag, "-disposition:s:1", "0"]
+                "-metadata:s:s:1", "language=" + lang_tag, "-disposition:s:1", "0",
+                "-disposition:a:0", "default"]
+        if has_video:   # plain flags: some rips mark the video "forced", which confuses players
+            cmd += ["-disposition:v", "0", "-disposition:v:0", "default"]
         vcodec = (["-c:v", "libx264", "-crf", "18", "-preset", "medium",
                    "-pix_fmt", "yuv420p"] if args.reencode else ["-c:v", "copy"])
         cmd += vcodec + ["-c:a", "aac", "-profile:a", "aac_low", "-b:a", "192k",

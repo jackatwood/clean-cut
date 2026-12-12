@@ -26,13 +26,25 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-os.environ["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH", "")
+IS_WIN = os.name == "nt"
+FROZEN = bool(getattr(sys, "frozen", False))   # the Windows app (built with PyInstaller)
+MACHINE = "PC" if IS_WIN else "Mac"
+if IS_WIN:   # ffmpeg, ffprobe and whisper-cli ship in the app's bin folder
+    _exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    os.environ["PATH"] = os.pathsep.join([os.path.join(_exe_dir, "bin"), _exe_dir, os.environ.get("PATH", "")])
+else:
+    os.environ["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH", "")
 os.environ["PYTHONUNBUFFERED"] = "1"
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
 CORE_PATH = os.path.join(HERE, "mute_profanity_v3_fixed.py")
-APP_DIR = os.environ.get("MOVIE_MUTER_HOME") or os.path.expanduser(
-    "~/Library/Application Support/CleanCut")
+APP_DIR = os.environ.get("MOVIE_MUTER_HOME") or (
+    os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "CleanCut") if IS_WIN
+    else os.path.expanduser("~/Library/Application Support/CleanCut"))
+INSTALL_FFMPEG = ("Reinstall Clean Cut from https://jackatwood.github.io/clean-cut/" if IS_WIN
+                  else "Open Terminal and run:  brew install ffmpeg")
+INSTALL_WHISPER = ("Reinstall Clean Cut from https://jackatwood.github.io/clean-cut/" if IS_WIN
+                   else "Open Terminal and run:  brew install whisper-cpp")
 STATE_FILE = os.path.join(APP_DIR, "server.json")
 LEAD_PAD = 0.60  # subtitle timing only says roughly when a word is spoken,
 TAIL_PAD = 0.50  # so mute a little early and a little late
@@ -63,6 +75,9 @@ _core = [None]
 
 
 def core():
+    if _core[0] is None and FROZEN:
+        import mute_profanity_v3_fixed as mod
+        _core[0] = mod
     if _core[0] is None:
         spec = importlib.util.spec_from_file_location("mute_core", CORE_PATH)
         mod = importlib.util.module_from_spec(spec)
@@ -203,6 +218,8 @@ def find_job(job_id):
 
 
 def notify(title, text):
+    if IS_WIN:
+        return
     def esc(s):
         return s.replace("\\", "\\\\").replace('"', '\\"')
     try:
@@ -226,8 +243,8 @@ def inspect_job(job):
     """Read the movie's audio and subtitle tracks so the person can pick which ones to use."""
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         return fail(job, "ffmpeg isn't installed yet.",
-                    "Open Terminal and run:  brew install ffmpeg")
-    if not os.path.isfile(CORE_PATH):
+                    INSTALL_FFMPEG)
+    if not FROZEN and not os.path.isfile(CORE_PATH):
         return fail(job, "mute_profanity_v3_fixed.py is missing from the app.",
                     "Rebuild the app by double-clicking Build Clean Cut.command.")
     try:
@@ -262,7 +279,7 @@ def inspect_job(job):
             job.sub_default = -1
         if job.english_track is not None and subs[job.english_track]["picture"]:
             job.fallback = ("the English picture subtitles built into the movie. It reads the words in each picture "
-                            "with your Mac's built-in text recognition, which takes a minute or two")
+                            "with your %s's built-in text recognition, which takes a minute or two" % MACHINE)
         elif job.english_track is not None:
             job.fallback = "the English subtitles built into the movie"
         elif job.sidecars:
@@ -374,7 +391,7 @@ def make_subtitles(job, c):
         msg = str(exc)
         if msg == c.WHISPER_MISSING:
             raise UserError("Making subtitles needs whisper.cpp.",
-                            "Open Terminal and run:  brew install whisper-cpp")
+                            INSTALL_WHISPER)
         raise UserError("Couldn't make subtitles for this movie.", msg)
     finally:
         job.proc = None
@@ -440,7 +457,7 @@ def choose_subtitles(job, c):
                         "\n".join(["Built in: none in English that can be read as text."]
                                    + (reasons or ["Subtitle file: none found. Put one next to the movie named like it, "
                                                   "for example %s.srt" % os.path.splitext(job.name)[0]])
-                                   + ["From the audio: needs whisper.cpp. Open Terminal and run:  brew install whisper-cpp"]))
+                                   + ["From the audio: needs whisper.cpp. " + INSTALL_WHISPER]))
     job.generate = True
     job.track_desc += " and subtitles made from the audio"
     if reasons:
@@ -582,7 +599,8 @@ def encode(job):
     with open(keep_file, "w", encoding="utf-8") as f:
         json.dump(job.keep, f)
     checkpoint(job)
-    cmd = [sys.executable, CORE_PATH, job.path, "-o", out, "--settings", snap,
+    engine = [sys.executable, "--engine"] if FROZEN else [sys.executable, CORE_PATH]
+    cmd = engine + [job.path, "-o", out, "--settings", snap,
            "--keep-religious", keep_file,
            "--audio-track", str(job.audio_track),
            "--lead-pad", str(LEAD_PAD), "--tail-pad", str(TAIL_PAD)]
@@ -654,8 +672,17 @@ def encode(job):
     fail(job, msg, (hint + "\n\n" if hint else "") + "\n".join(tail[-6:]))
 
 
+def kill_tree(pid):
+    """Windows: stop a program and everything it started."""
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+
+
 def stop_process(proc):
     """Stop the wrapper script AND the ffmpeg it started."""
+    if IS_WIN:
+        kill_tree(proc.pid)
+        return
     try:
         os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
     except (OSError, ProcessLookupError):
@@ -673,8 +700,8 @@ def run_job(job):
     job.stage = "Starting the export" if exporting else "Starting movie inspection"
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         return fail(job, "ffmpeg isn't installed yet.",
-                    "Open Terminal and run:  brew install ffmpeg")
-    if not os.path.isfile(CORE_PATH):
+                    INSTALL_FFMPEG)
+    if not FROZEN and not os.path.isfile(CORE_PATH):
         return fail(job, "mute_profanity_v3_fixed.py is missing from the app.",
                     "Rebuild the app by double-clicking Build Clean Cut.command.")
 
@@ -750,6 +777,8 @@ def find_file(name, size):
     target = nfc(name)
     found = []
     try:
+        if IS_WIN:
+            raise OSError("no Spotlight on Windows")
         out = subprocess.run(["mdfind", "-name", name], stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, universal_newlines=True,
                              timeout=8).stdout
@@ -765,8 +794,12 @@ def find_file(name, size):
     if not found:
         deadline = time.time() + 6
         home = os.path.expanduser("~")
-        roots = [os.path.join(home, d) for d in ("Downloads", "Movies", "Desktop", "Documents")]
-        roots.append("/Volumes")
+        roots = [os.path.join(home, d) for d in ("Downloads", "Movies", "Videos", "Desktop", "Documents")]
+        if IS_WIN:
+            roots += [os.path.join(home, "OneDrive", d) for d in ("Desktop", "Documents", "Videos")]
+            roots += ["%s:\\" % d for d in "DEFGHIJ" if os.path.isdir("%s:\\" % d)]
+        else:
+            roots.append("/Volumes")
         for root in roots:
             if not os.path.isdir(root):
                 continue
@@ -792,7 +825,32 @@ def find_file(name, size):
     return max(found, key=lambda p: os.path.getmtime(p))
 
 
+def _win_pick(title, folder, multiple, kinds):
+    """Windows: the standard Open dialog, in front of the browser."""
+    import tkinter
+    from tkinter import filedialog
+    root = tkinter.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    try:
+        ask = filedialog.askopenfilenames if multiple else filedialog.askopenfilename
+        got = ask(parent=root, title=title, initialdir=folder or None, filetypes=kinds)
+    finally:
+        root.destroy()
+    if not got:
+        return []
+    return [os.path.normpath(p) for p in (got if multiple else [got])]
+
+
 def choose_sub_file(folder):
+    if IS_WIN:
+        try:
+            got = _win_pick("Choose the subtitle file", folder, False,
+                            [("Subtitle files", "*.srt *.vtt *.ass *.ssa"), ("All files", "*.*")])
+        except Exception:
+            return ""
+        path = got[0] if got else ""
+        return path if path.lower().endswith((".srt", ".vtt", ".ass", ".ssa")) and os.path.isfile(path) else ""
     lines = [
         'tell current application to activate',
         'set f to choose file with prompt "Choose the subtitle file (.srt, .vtt, .ass)" '
@@ -812,6 +870,12 @@ def choose_sub_file(folder):
 
 
 def choose_files():
+    if IS_WIN:
+        try:
+            return _win_pick("Choose the movie(s) to clean", os.path.expanduser("~"), True,
+                             [("Movies", "*.mp4 *.mkv *.m4v *.mov *.avi *.webm"), ("All files", "*.*")])
+        except Exception:
+            return []
     lines = [
         'tell current application to activate',
         'set theFiles to choose file with prompt "Choose the movie(s) to clean" '
@@ -883,7 +947,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, "forbidden", "text/plain")
         path = urlparse(self.path).path
         if path == "/":
-            return self._send(200, PAGE.replace("__TOKEN__", TOKEN), "text/html")
+            return self._send(200, page().replace("__TOKEN__", TOKEN), "text/html")
         if path == "/api/state":
             if not self._authed():
                 return self._json({"error": "auth"}, 403)
@@ -895,7 +959,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({
                 "jobs": jobs,
                 "ffmpeg_ok": bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
-                "whisper_ok": bool(core().find_whisper()) if os.path.isfile(CORE_PATH) else False,
+                "whisper_ok": bool(core().find_whisper()) if FROZEN or os.path.isfile(CORE_PATH) else False,
                 "client_idle": idle,
                 "defaults": LAST_OPTS[0],
                 "version": VERSION,
@@ -972,9 +1036,14 @@ class Handler(BaseHTTPRequestHandler):
             job = find_job(body.get("id"))
             if job:
                 target = job.out_path if job.out_path and os.path.exists(job.out_path) else job.path
-                cmd = ["open", "-R", target] if path == "/api/reveal" else ["open", target]
                 try:
-                    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    if IS_WIN and path == "/api/reveal":
+                        subprocess.Popen('explorer /select,"%s"' % target)
+                    elif IS_WIN:
+                        os.startfile(target)
+                    else:
+                        cmd = ["open", "-R", target] if path == "/api/reveal" else ["open", target]
+                        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 except OSError:
                     pass
             return self._json({"ok": True})
@@ -988,6 +1057,19 @@ class Handler(BaseHTTPRequestHandler):
                 JOBS[:] = [j for j in JOBS if j.status in BUSY]
             return self._json({"ok": True})
         return self._json({"error": "unknown"}, 404)
+
+
+def page():
+    """The page, worded for Windows when running there."""
+    if not IS_WIN:
+        return PAGE
+    out = PAGE
+    for a, b in (("Show in Finder", "Show in folder"), ("Runs on your Mac", "Runs on your PC"),
+                 ("runs on your Mac", "runs on your PC"), ("your Mac's built-in", "Windows' built-in"),
+                 ("Open Terminal and run <code>brew install ffmpeg</code>, then try again.", "Reinstall Clean Cut, then try again."),
+                 (" It needs whisper.cpp first: open Terminal and run brew install whisper-cpp.", " It needs whisper.cpp first: reinstall Clean Cut.")):
+        out = out.replace(a, b)
+    return out
 
 
 def reaper(server):
@@ -1011,7 +1093,7 @@ def reaper(server):
 # --------------------------------------------------------------------------
 def read_state():
     try:
-        with open(STATE_FILE) as f:
+        with open(STATE_FILE, encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         return None
@@ -1043,7 +1125,10 @@ def main(argv):
                 # An older Clean Cut is still running (maybe from a deleted/rebuilt app).
                 # Shut it down and start fresh instead of giving it the movie.
                 try:
-                    os.kill(int(st.get("pid")), signal.SIGTERM)
+                    if IS_WIN:
+                        kill_tree(int(st.get("pid")))
+                    else:
+                        os.kill(int(st.get("pid")), signal.SIGTERM)
                 except (OSError, TypeError, ValueError):
                     pass
                 try:
@@ -1064,7 +1149,7 @@ def main(argv):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     PORT[0] = server.server_address[1]
-    with open(STATE_FILE, "w") as f:
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump({"port": PORT[0], "token": TOKEN, "pid": os.getpid()}, f)
 
     threading.Thread(target=worker, daemon=True).start()
@@ -1205,9 +1290,9 @@ select{appearance:none;width:100%;background:var(--screen) url("data:image/svg+x
 .rv-chip[data-state="some"]{background:var(--screen-hi);color:var(--ink);box-shadow:inset 0 0 0 1px var(--rule)}
 .rv-list li{grid-template-columns:58px 1fr}
 .rv-word{font:inherit;font-weight:700;border:0;cursor:pointer;padding:1px 7px;margin:0 1px;border-radius:7px;
-  background:rgba(255,107,107,.16);color:var(--bad);text-decoration:line-through;text-decoration-thickness:2px;transition:background .15s,color .15s,transform .1s}
+  background:rgba(255,107,107,.16);color:var(--bad);letter-spacing:.02em;transition:background .15s,color .15s,transform .1s}
 .rv-word:hover{transform:translateY(-1px)}
-.rv-word.holy{background:rgba(255,206,84,.16);color:var(--caption)}
+.rv-word.holy{background:rgba(255,206,84,.16);color:var(--caption);text-decoration:line-through;text-decoration-thickness:2px}
 .rv-word[data-keep="true"]{background:rgba(61,139,255,.18);color:var(--cut);text-decoration:none}
 .rv-word:focus-visible{outline:2px solid var(--cut);outline-offset:2px}
 .rv-list small{display:block;color:var(--dim);font-size:12px;margin-top:3px}
@@ -1309,10 +1394,6 @@ body.in-settings #drop, body.in-settings #listHead, body.in-settings #jobs, body
       <div class="row">
         <div><b>File type</b><small>MKV plays in VLC, IINA, Infuse, Plex and most TVs. MP4 also plays in QuickTime and on iPhone and iPad.</small></div>
         <div class="seg" id="segFormat"><button data-v="mkv">MKV</button><button data-v="mp4">MP4</button></div>
-      </div>
-      <div class="row switch-row">
-        <div><b>Also keep the movie&rsquo;s own subtitle tracks</b><small>They aren&rsquo;t censored. Off by default.</small></div>
-        <label class="switch"><input type="checkbox" id="keepSubs"><span></span></label>
       </div>
     </div>
 
@@ -1476,8 +1557,8 @@ function drawMarks(n, j){
 }
 
 function buildReview(n, j){
-  var items = j.religious || [], total = 0, counts = {};
-  items.forEach(function(r){ r.parts.forEach(function(p){ if(p[1]){ total++; var k = p[0].toLowerCase(); counts[k] = (counts[k] || 0) + 1; } }); });
+  var items = j.religious || [], total = 0, counts = {}, holyWord = {};
+  items.forEach(function(r){ r.parts.forEach(function(p){ if(p[1]){ total++; var k = p[0].toLowerCase(); counts[k] = (counts[k] || 0) + 1; if(p[1] === "holy") holyWord[k] = true; } }); });
   n.review.innerHTML =
     '<div class="rv-head"><b>Clean Cut caught ' + plural(total, "word", "words") + ' in ' + plural(items.length, "line", "lines") + '</b>' +
     '<span class="bulk"><button class="link" data-all="mute">Mute all</button><button class="link" data-all="keep">Keep all</button></span></div>' +
@@ -1486,7 +1567,7 @@ function buildReview(n, j){
   var list = n.review.querySelector(".rv-list"), chips = n.review.querySelector(".rv-chips");
   Object.keys(counts).sort(function(a, b){ return counts[b] - counts[a] || (a < b ? -1 : 1); }).forEach(function(k){
     var c = document.createElement("button"); c.type = "button"; c.className = "rv-chip"; c.dataset.word = k;
-    c.innerHTML = '<span></span><small></small>'; c.firstChild.textContent = k; c.lastChild.textContent = "×" + counts[k];
+    c.innerHTML = '<span></span><small></small>'; c.firstChild.textContent = holyWord[k] ? k : starWord(k); c.lastChild.textContent = "×" + counts[k];
     c.addEventListener("click", function(){
       var ws = list.querySelectorAll('.rv-word[data-word="' + CSS.escape(k) + '"]'), anyMuted = false;
       [].forEach.call(ws, function(w){ if(w.dataset.keep !== "true") anyMuted = true; });
@@ -1502,7 +1583,7 @@ function buildReview(n, j){
     r.parts.forEach(function(p){
       if(!p[1]){ line.appendChild(document.createTextNode(p[0])); return; }
       var w = document.createElement("button"); w.type = "button"; w.className = "rv-word " + p[1];
-      w.dataset.word = p[0].toLowerCase(); w.textContent = p[0];
+      w.dataset.word = p[0].toLowerCase(); w.dataset.text = p[0]; w.textContent = p[0];
       w.addEventListener("click", function(){ setWord(w, w.dataset.keep !== "true"); paintReview(n); });
       setWord(w, false);
       line.appendChild(w);
@@ -1521,8 +1602,14 @@ function buildReview(n, j){
   n.reviewWholeLine = j.whole_line;
   paintReview(n);
 }
+// Muted swear words are shown starred out (b******t); kept ones and God/Jesus/Christ/Lord in full.
+function starWord(t){
+  if(t.length <= 3) return t.charAt(0) + "**".slice(0, Math.max(1, t.length - 1));
+  return t.charAt(0) + new Array(t.length - 1).join("*") + t.charAt(t.length - 1);
+}
 function setWord(w, keep){
   w.dataset.keep = keep ? "true" : "false";
+  if(w.dataset.text) w.textContent = (keep || w.classList.contains("holy")) ? w.dataset.text : starWord(w.dataset.text);
   w.setAttribute("aria-pressed", keep ? "true" : "false");
   w.title = keep ? "Kept: click to mute" : "Muted: click to keep";
 }
@@ -1662,7 +1749,6 @@ function paintAll(){
   $("#wordsNote").textContent = "Every swear word is muted" + (allowed ? ", except " + allowed + (allowed === 1 ? " group" : " groups") + " you allowed" : "") +
     ". After each scan you see every word Clean Cut caught (God, Jesus, Christ and Lord too) and can keep any of them.";
   $("#dickName").checked = SET.dick_name;
-  $("#keepSubs").checked = SET.keep_original_subs;
   $("#extraWords").value = SET.extra_words.join(", ");
   paintSeg($("#segLine"), SET.whole_line ? "line" : "word");
   paintSeg($("#segFormat"), SET.format);
@@ -1700,7 +1786,6 @@ document.addEventListener("keydown", function(e){ if(e.key === "Escape" && !$("#
   });
 });
 $("#dickName").addEventListener("change", function(){ SET.dick_name = this.checked; queueSave(); });
-$("#keepSubs").addEventListener("change", function(){ SET.keep_original_subs = this.checked; queueSave(); });
 $("#extraWords").addEventListener("input", function(){ SET.extra_words = this.value.split(","); queueSave(); });
 $("#extraWords").addEventListener("change", function(){ setTimeout(function(){ $("#extraWords").value = SET.extra_words.join(", "); }, 500); });
 [].forEach.call($("#segLine").children, function(b){ b.addEventListener("click", function(){ SET.whole_line = b.dataset.v === "line"; paintAll(); queueSave(); }); });

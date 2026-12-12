@@ -92,8 +92,8 @@ to the next movie you clean.
 - **More words to mute:** your own list, separated by commas.
 - **How it mutes:** the whole subtitle line (default) or just the word, and how much extra
   silence goes around a muted line.
-- **Saved movie:** MKV (default) or MP4, and whether to also keep the movie's own (uncensored)
-  subtitle tracks.
+- **Saved movie:** MKV (default) or MP4. The clean copy has only two subtitle tracks, Full Movie
+  and Mute Context; the movie's own (uncensored) subtitle tracks are left out.
 
 Settings are kept in `~/Library/Application Support/CleanCut/settings.json`. The command line
 uses them too.

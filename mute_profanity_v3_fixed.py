@@ -443,18 +443,27 @@ OCR_SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cleancut_
 
 
 def find_ocr_helper():
-    """The picture reader: shipped inside the app, or built once from cleancut_ocr.swift."""
+    """The picture reader: shipped inside the app, or built once from cleancut_ocr.swift.
+    On Windows it's Windows' own text recognition (cleancut_ocr_win.py). Returns a command."""
+    if os.name == "nt":
+        if getattr(sys, "frozen", False):
+            return [sys.executable, "--ocr"]
+        base = os.path.dirname(os.path.abspath(__file__))
+        for p in (os.path.join(base, "cleancut_ocr_win.py"), os.path.join(base, "windows", "cleancut_ocr_win.py")):
+            if os.path.isfile(p):
+                return [sys.executable, p]
+        raise RuntimeError("The picture-subtitle reader is missing. Reinstall Clean Cut.")
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cleancut-ocr")
     if os.access(here, os.X_OK):
-        return here
+        return [here]
     built = os.path.join(CLEANCUT_HOME, "cleancut-ocr")
     if os.access(built, os.X_OK) and (not os.path.isfile(OCR_SOURCE)
                                       or os.path.getmtime(built) >= os.path.getmtime(OCR_SOURCE)):
-        return built
+        return [built]
     if os.path.isfile(OCR_SOURCE) and shutil.which("swiftc"):
         os.makedirs(CLEANCUT_HOME, exist_ok=True)
         run(["swiftc", "-O", OCR_SOURCE, "-o", built])
-        return built
+        return [built]
     raise RuntimeError("The picture-subtitle reader is missing. Download Clean Cut again.")
 
 
@@ -761,10 +770,11 @@ def read_picture_subs(video, sub_index, codec, dest, progress=None):
         texts = [""] * len(unique)
         cbk = getattr(_WATCH, "callback", None)
         try:
-            proc = subprocess.Popen([helper], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
+            proc = subprocess.Popen(helper, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                    start_new_session=True)
         except OSError as exc:
-            raise RuntimeError("The picture-subtitle reader couldn't start on this Mac (%s). "
+            raise RuntimeError("The picture-subtitle reader couldn't start on this computer (%s). "
                                "Use a subtitle file or make subtitles from the audio instead." % exc)
         if cbk:
             cbk(proc)
@@ -808,12 +818,14 @@ def read_picture_subs(video, sub_index, codec, dest, progress=None):
 # Uses whisper.cpp (brew install whisper-cpp), which runs on this Mac. The speech
 # model is downloaded once (about 490 MB) and kept in Clean Cut's folder.
 # --------------------------------------------------------------------------
-CLEANCUT_HOME = os.path.expanduser(os.environ.get("MOVIE_MUTER_HOME")
-                                   or "~/Library/Application Support/CleanCut")
+IS_WIN = os.name == "nt"
+CLEANCUT_HOME = os.path.expanduser(os.environ.get("MOVIE_MUTER_HOME") or (
+    os.path.join(os.environ.get("LOCALAPPDATA") or "~", "CleanCut") if IS_WIN
+    else "~/Library/Application Support/CleanCut"))
 WHISPER_MODEL = "ggml-small.en.bin"
 WHISPER_MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + WHISPER_MODEL
-WHISPER_MISSING = ("Making subtitles needs whisper.cpp. Open Terminal and run:  "
-                   "brew install whisper-cpp")
+WHISPER_MISSING = ("Making subtitles needs whisper.cpp. Reinstall Clean Cut." if IS_WIN else
+                   "Making subtitles needs whisper.cpp. Open Terminal and run:  brew install whisper-cpp")
 
 
 def find_whisper():
@@ -1231,7 +1243,6 @@ DEFAULT_SETTINGS = {
     "whole_line": True,         # mute the whole subtitle line (False: just the word)
     "line_pad": LINE_PAD,       # extra seconds of silence around a muted line
     "format": "mkv",            # saved file: "mkv" or "mp4"
-    "keep_original_subs": False,  # also copy the movie's own subtitle tracks
 }
 
 
@@ -1250,7 +1261,7 @@ def clean_settings(data):
             for k, v in given.items():
                 if k in out[key] and v in choices:
                     out[key][k] = v
-    for key in ("dick_name", "whole_line", "keep_original_subs"):
+    for key in ("dick_name", "whole_line"):
         if isinstance(data.get(key), bool):
             out[key] = data[key]
     words = data.get("extra_words")
@@ -1422,8 +1433,6 @@ def main():
     ap.add_argument("--skip-words", help="built-in filter rules to switch off, comma separated. Rules: " + ", ".join(RULES))
     ap.add_argument("--reencode", action="store_true",
                     help="re-encode video to H.264 for max compatibility (slower)")
-    ap.add_argument("--keep-subs", action="store_true",
-                    help="also keep the original subtitle tracks (they may show uncensored words)")
     ap.add_argument("--dry-run", action="store_true",
                     help="list matches and exit without encoding")
     args = ap.parse_args()
@@ -1452,7 +1461,6 @@ def main():
         sys.exit("Unknown --skip-words rule(s): %s\nValid rules: %s" % (", ".join(sorted(unknown)), ", ".join(RULES)))
     settings = load_settings(args.settings)
     pattern = build_pattern(words_override, add, skip, settings)
-    args.keep_subs = args.keep_subs or settings["keep_original_subs"]
 
     say("STAGE: Inspecting movie streams")
     try:
@@ -1641,19 +1649,13 @@ def main():
             cmd += ["-map", "0:v:%d" % k]
             has_video = True
         cmd += ["-map", "[a0]", "-map", "1:0", "-map", "2:0"]
-        if args.keep_subs:
-            if is_mp4:   # MP4 can only hold text subtitles
-                for t in subs:
-                    if t["usable"]:
-                        cmd += ["-map", "0:s:%d" % t["index"]]
-            else:
-                cmd += ["-map", "0:s?"]
+        # The movie's own subtitle tracks are never copied: the clean copy has only our two.
         if not is_mp4:
             cmd += ["-map", "0:t?"]
         if is_mp4:
             cmd += ["-c:s", "mov_text"]
-        else:   # MKV: our two tracks as SRT; any kept original subtitles are copied as they are
-            cmd += ["-c:s", "copy", "-c:s:0", "srt", "-c:s:1", "srt"]
+        else:   # MKV: our two tracks as SRT
+            cmd += ["-c:s", "srt"]
         cmd += [
                 "-metadata:s:s:0", "title=" + full_title,
                 "-metadata:s:s:0", "handler_name=" + full_title,
@@ -1677,7 +1679,7 @@ def main():
         say("STAGE: Exporting cleaned movie and subtitle tracks")
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    text=True, bufsize=1)
+                                    text=True, encoding="utf-8", errors="replace", bufsize=1)
             for line in proc.stdout:
                 line = line.strip()
                 if line:
@@ -1695,8 +1697,9 @@ def main():
         say("STAGE: Verifying finished export")
         verify = probe(output)
         actual_subs = [x for x in verify if x.get("codec_type") == "subtitle"]
-        if len(actual_subs) < 2:
-            raise RuntimeError("Export finished but verification found fewer than two subtitle tracks.")
+        if len(actual_subs) != 2:
+            raise RuntimeError("Export finished but verification found %d subtitle tracks instead of two."
+                               % len(actual_subs))
         say("Done. The new file has two subtitle tracks: Full Movie and Mute Context.")
 
 

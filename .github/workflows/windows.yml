@@ -1,0 +1,151 @@
+name: Windows build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version number, like 2.2"
+        required: true
+      release:
+        description: "Attach the installer to this release tag (leave empty to only build and test)"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Python packages
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller winrt-runtime winrt-Windows.Foundation winrt-Windows.Foundation.Collections `
+            winrt-Windows.Globalization winrt-Windows.Graphics.Imaging winrt-Windows.Media.Ocr `
+            winrt-Windows.Storage winrt-Windows.Storage.Streams
+
+      - name: Download ffmpeg and whisper.cpp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force bin, dl | Out-Null
+          Invoke-WebRequest https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip -OutFile dl\ffmpeg.zip
+          Expand-Archive dl\ffmpeg.zip dl\ffmpeg
+          Get-ChildItem dl\ffmpeg -Recurse -Include ffmpeg.exe, ffprobe.exe | Copy-Item -Destination bin
+          Get-ChildItem dl\ffmpeg -Recurse -Include LICENSE.txt | Select-Object -First 1 | Copy-Item -Destination bin\FFMPEG-LICENSE.txt
+          $tag = gh release list -R ggml-org/whisper.cpp --limit 30 --json tagName --jq '.[].tagName' | Where-Object { $_ -match '^b\d+' } | Select-Object -First 1
+          if (-not $tag) { $tag = gh release list -R ggml-org/whisper.cpp --limit 1 --json tagName --jq '.[0].tagName' }
+          gh release download $tag -R ggml-org/whisper.cpp -p whisper-bin-x64.zip -D dl
+          Expand-Archive dl\whisper-bin-x64.zip dl\whisper
+          Get-ChildItem dl\whisper -Recurse -Include *.dll, whisper-cli.exe | Copy-Item -Destination bin
+          Get-ChildItem bin
+
+      - name: Test the Python source on Windows
+        run: |
+          $env:PATH = "$PWD\bin;$env:PATH"
+          python windows\ci_test.py "windows\tests\Farm Day PGS.mkv"
+
+      - name: Build CleanCut.exe
+        run: |
+          pyinstaller --noconfirm --clean windows\CleanCut.spec
+          Copy-Item -Recurse bin dist\CleanCut\bin
+
+      - name: Test the built app (Blu-ray pictures)
+        run: python windows\ci_test.py --exe dist\CleanCut\CleanCut.exe "windows\tests\Farm Day PGS.mkv"
+
+      - name: Test the built app (DVD pictures)
+        run: python windows\ci_test.py --exe dist\CleanCut\CleanCut.exe "windows\tests\Farm Day DVD.mkv"
+
+      - name: Test the built app (text subtitles, extra tracks)
+        run: |
+          $ff = "dist\CleanCut\bin\ffmpeg.exe"
+          @"
+          1
+          00:00:01,000 --> 00:00:03,000
+          What the hell is this?
+
+          2
+          00:00:04,000 --> 00:00:06,000
+          God bless you, son.
+
+          3
+          00:00:07,000 --> 00:00:09,000
+          That's bullshit, man.
+          "@ | Set-Content -Encoding utf8 dl\t.srt
+          & $ff -v error -f lavfi -i testsrc=size=320x240:rate=24 -f lavfi -i sine=frequency=300 -i dl\t.srt -i dl\t.srt `
+            -i windows\art\small-200.bmp -t 12 -map 0 -map 1 -map 2 -map 3 -map 4 -c:v libx264 -c:a aac -c:s srt -c:v:1 mjpeg `
+            -metadata:s:s:0 language=eng -metadata:s:s:1 language=spa "dl\Text Movie.mkv"
+          python windows\ci_test.py --exe dist\CleanCut\CleanCut.exe --min-lines 3 "dl\Text Movie.mkv"
+
+      - name: Build the setup wizard
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            $env:PATH = "C:\Program Files (x86)\Inno Setup 6;$env:PATH"
+          }
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+            $env:PATH = "C:\Program Files (x86)\Inno Setup 6;$env:PATH"
+          }
+          iscc /DAppVersion=${{ inputs.version }} windows\installer.iss
+          Get-ChildItem windows\Output
+
+      - name: Screenshot the setup wizard
+        continue-on-error: true
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $p = Start-Process windows\Output\Clean-Cut-Setup.exe -ArgumentList "/CURRENTUSER" -PassThru
+          New-Item -ItemType Directory -Force shots | Out-Null
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("shots\$name.png")
+          }
+          Start-Sleep 6; Shot "1-welcome"
+          $ws = New-Object -ComObject WScript.Shell
+          $null = $ws.AppActivate($p.Id); Start-Sleep 1; $ws.SendKeys("{ENTER}"); Start-Sleep 3; Shot "2-next"
+          $null = $ws.AppActivate($p.Id); Start-Sleep 1; $ws.SendKeys("{ENTER}"); Start-Sleep 3; Shot "3-next"
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Get-Process | Where-Object { $_.Name -like "Clean-Cut-Setup*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+
+      - name: Test installing, running and uninstalling
+        run: |
+          $p = Start-Process windows\Output\Clean-Cut-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/CURRENTUSER", "/TASKS=desktopicon,contextmenu" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer failed: $($p.ExitCode)" }
+          $exe = "$env:LOCALAPPDATA\Programs\Clean Cut\CleanCut.exe"
+          if (-not (Test-Path $exe)) { throw "not installed at $exe" }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Clean Cut.lnk")) { throw "no Start menu shortcut" }
+          if (-not (Test-Path "HKCU:\Software\Classes\SystemFileAssociations\.mkv\shell\CleanCut\command")) { throw "no right-click entry" }
+          python windows\ci_test.py --exe $exe "windows\tests\Farm Day PGS.mkv"
+          $u = Start-Process "$env:LOCALAPPDATA\Programs\Clean Cut\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait -PassThru
+          Start-Sleep 3
+          if (Test-Path $exe) { throw "uninstall left the app behind" }
+          if (Test-Path "HKCU:\Software\Classes\SystemFileAssociations\.mkv\shell\CleanCut") { throw "uninstall left the right-click entry" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Clean-Cut-Setup
+          path: windows/Output/Clean-Cut-Setup.exe
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots/
+          if-no-files-found: ignore
+
+      - name: Attach to the release
+        if: ${{ inputs.release != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload ${{ inputs.release }} windows\Output\Clean-Cut-Setup.exe --clobber

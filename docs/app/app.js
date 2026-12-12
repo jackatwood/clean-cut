@@ -2,6 +2,8 @@
 import { FFmpeg } from "./ffmpeg/index.js";
 import * as C from "./clean.js";
 import { listTracks, suggestAudio, englishTrack, findSubFiles, iso3, SUB_EXT, VIDEO_EXT } from "./tracks.js";
+import * as P from "./pictures.js";
+import { readPictures, stopReader } from "./ocr.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
@@ -40,6 +42,7 @@ async function engine(job) {
 }
 
 function stopEngine() {   // Cancel: stops whatever ffmpeg is doing, right away
+  stopReader();
   if (ff) { try { ff.terminate(); } catch (e) { /* already stopped */ } }
   ff = null; mounted = null;
 }
@@ -115,7 +118,7 @@ async function probe(j) {
   if (en === null) {
     j.subNote = !subs.length ? "This movie has no subtitles built in."
       : subs.some((t) => t.usable) ? "This movie has no English subtitles built in."
-      : "This movie’s built-in subtitles are pictures, which can’t be read as text.";
+      : "This movie’s built-in subtitles are a kind of picture Clean Cut can’t read.";
   }
 }
 
@@ -143,10 +146,13 @@ async function scan(j) {
   let cues;
   if (j.subPick[0] === "t") {
     const t = j.subs[+j.subPick.slice(1)];
-    await run(j, ["-y", "-v", "error", "-i", j.path, "-map", "0:s:" + t.index, "-c:s", "srt", "/subs.srt"]);
-    cues = C.parseSrt(await readText("/subs.srt"));
-    j.lang = t.lang || "eng";
     j.subNote = "";
+    if (t.picture) cues = await readPictureTrack(j, t);
+    else {
+      await run(j, ["-y", "-v", "error", "-i", j.path, "-map", "0:s:" + t.index, "-c:s", "srt", "/subs.srt"]);
+      cues = C.parseSrt(await readText("/subs.srt"));
+    }
+    j.lang = t.lang || "eng";
   } else {
     const item = j.subFiles[+j.subPick.slice(1)];
     const text = C.decodeText(await item.file.arrayBuffer());
@@ -193,6 +199,35 @@ async function scan(j) {
   workOutMutes(j);
 }
 
+// Blu-ray / DVD picture subtitles: copy the pictures out, then read the words in each one.
+async function readPictureTrack(j, t) {
+  j.stage = "Copying out the picture subtitles"; j.percent = null; draw();
+  const dvd = t.codec === "dvd_subtitle", map = ["-map", "0:s:" + t.index, "-c", "copy"];
+  const args = ["-y", "-hide_banner", "-stats", "-i", j.path, ...map, "-f", "data", "/pics.bin", ...map, "-f", "framecrc", "/pics.crc"];
+  if (dvd) args.push(...map, "-f", "matroska", "/pics.mkv");
+  await run(j, args, (line) => progressFrom(j, line));
+  const packets = P.splitPackets(await ff.readFile("/pics.bin"), P.parsePackets(await readText("/pics.crc")));
+  let events;
+  if (dvd) {
+    const head = await ff.readFile("/pics.mkv");
+    events = P.dvdEvents(packets, P.dvdPalette(new TextDecoder("latin1").decode(head.subarray(0, 65536))));
+  } else events = P.pgsEvents(packets);
+  for (const f of ["/pics.bin", "/pics.crc", "/pics.mkv"]) { try { await ff.deleteFile(f); } catch (e) { /* not there */ } }
+  if (!events.length) throw new Error("This subtitle track has no pictures in it.");
+  checkpoint(j);
+  j.stage = "Getting the text reader ready (the first time, this downloads about 7 MB)"; j.percent = null; j.at = 0; draw();
+  const cues = await readPictures(events, {
+    isCancelled: () => j.cancelled,
+    onReady: () => { if (j.cancelled) return; j.stage = "Reading the words in the picture subtitles"; draw(); },
+    onProgress: (done, total) => { if (j.cancelled) return; j.percent = Math.min(99, Math.round(done / total * 100)); j.count = done + " of " + total + " pictures"; drawProgress(); },
+  }).catch((e) => { checkpoint(j); throw e; });
+  j.count = ""; j.percent = null;
+  checkpoint(j);
+  if (!cues.length) throw new Error("Clean Cut couldn’t read any words in these picture subtitles.");
+  j.subNote = "The words were read from picture subtitles (" + plural(cues.length, "line", "lines") + "). A word can be misread now and then, so check the muted lines.";
+  return cues;
+}
+
 function workOutMutes(j) {
   j.hits = C.findHits(j.cues, j.filter, j.settings, j.keep);
   j.mutes = C.merge(j.hits.map(([a, b]) => [a, b]));
@@ -233,7 +268,7 @@ async function save(j) {
   const args = ["-y", "-hide_banner", "-stats", "-i", j.path, "-i", "/full.srt", "-i", "/context.srt", "-filter_complex_script", "/filter.txt",
     "-map", "0:v?", "-map", "[a0]", "-map", "1:0", "-map", "2:0"];
   if (j.settings.keep_original_subs) {
-    if (mp4) j.subs.filter((t) => t.usable).forEach((t) => args.push("-map", "0:s:" + t.index));
+    if (mp4) j.subs.filter((t) => t.usable && !t.picture).forEach((t) => args.push("-map", "0:s:" + t.index));
     else args.push("-map", "0:s?");
   }
   if (!mp4) args.push("-map", "0:t?");
@@ -269,7 +304,7 @@ function cancel() {
   cancelled(job);
 }
 
-function cancelled(j) { j.status = "cancelled"; j.stage = "Cancelled"; j.percent = null; draw(); }
+function cancelled(j) { j.count = ""; j.status = "cancelled"; j.stage = "Cancelled"; j.percent = null; draw(); }
 
 function fail(j, e) {
   if (j.cancelled) return cancelled(j);
@@ -330,7 +365,7 @@ function drawProgress() {
   if (!j || !box) return;
   const fill = $(".reel .fill", box), scale = $(".scale", box);
   if (fill && j.percent != null) { $(".reel", box).classList.remove("scanning"); fill.style.width = j.percent + "%"; }
-  if (scale) scale.textContent = j.percent != null ? j.percent + "%" + (j.at ? " · " + clock(j.at) + " of " + clock(j.duration) : "") : "";
+  if (scale) scale.textContent = j.percent != null ? j.percent + "%" + (j.count ? " · " + j.count : j.at ? " · " + clock(j.at) + " of " + clock(j.duration) : "") : "";
 }
 
 function drawChoose(box, j) {
@@ -350,7 +385,9 @@ function drawChoose(box, j) {
   subs.append(ssel);
   pick.append(audio, subs);
   let hint = "";
+  const picked = j.subPick[0] === "t" ? j.subs[+j.subPick.slice(1)] : null;
   if (j.subPick[0] === "f") hint = "Clean Cut checks the file against the movie’s sound and lines it up if the timing is off.";
+  else if (picked && picked.picture) hint = "These subtitles are pictures. Clean Cut reads the words in each one, which adds a few minutes. The first time, it downloads about 7 MB more.";
   else if (!j.subPick) hint = (j.subNote || "") + " Add the movie’s English subtitle file (.srt) to clean it. You can find one by searching the movie’s name and “srt”. The Mac app can also make subtitles from the sound.";
   else if (j.subNote) hint = j.subNote;
   if (hint) pick.append(el("p", "note gen-hint", hint.trim()));

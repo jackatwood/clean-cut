@@ -1,5 +1,7 @@
 // Describing the audio and subtitle tracks inside a movie (same as the Mac app).
 
+// Picture tracks Clean Cut can read the words from (Blu-ray and DVD).
+export const READABLE_PICTURES = new Set(["hdmv_pgs_subtitle", "dvd_subtitle"]);
 const IMAGE_SUBS = new Set(["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub", "dvb_teletext", "pgssub", "vobsub"]);
 const EN = new Set(["en", "eng", "en-us", "en-gb", "en-ca", "en-au", "en-nz"]);
 const UNKNOWN = new Set(["", "und", "unk", "unknown", "mis", "zxx"]);
@@ -49,7 +51,8 @@ function describe(s, index, kind) {
     if (s.channels) parts.push(CH[s.channels] || s.channels + " ch");
   } else {
     parts.push(SUBS[codec] || codec);
-    if (IMAGE_SUBS.has(codec)) t.usable = false;
+    t.picture = IMAGE_SUBS.has(codec);
+    if (t.picture && !READABLE_PICTURES.has(codec)) t.usable = false;
   }
   if (title) parts.push("“" + title + "”");
   if (t.def) parts.push("default");
@@ -57,7 +60,7 @@ function describe(s, index, kind) {
   if (t.sdh) parts.push("SDH");
   if (t.commentary) parts.push("commentary");
   if (t.described) parts.push("audio description");
-  if (!t.usable) parts.push("pictures, can’t be read");
+  if (t.picture) parts.push(t.usable ? "pictures" : "pictures, can’t be read");
   t.label = parts.join(" · ");
   return t;
 }
@@ -78,11 +81,11 @@ export function suggestAudio(audio) {
   return [...audio].sort(rank([(t) => +!t.english, (t) => +(t.commentary || t.described), (t) => +!t.def, (t) => t.index]))[0].index;
 }
 
-// The best English text subtitle track, or null.
+// The best English subtitle track (words before pictures), or null.
 export function englishTrack(subs) {
   const ok = subs.filter((t) => t.usable && t.english);
   if (!ok.length) return null;
-  return ok.sort(rank([(t) => +t.forced, (t) => +t.commentary, (t) => +t.sdh, (t) => +!t.def, (t) => t.index]))[0].index;
+  return ok.sort(rank([(t) => +t.forced, (t) => +!!t.picture, (t) => +t.commentary, (t) => +t.sdh, (t) => +!t.def, (t) => t.index]))[0].index;
 }
 
 // ---- subtitle files that go with a movie -------------------------------------

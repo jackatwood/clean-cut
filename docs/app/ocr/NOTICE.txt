@@ -1,0 +1,10 @@
+Clean Cut Online reads picture subtitles with these free, open-source parts, used unchanged:
+
+- tesseract.js 7.0.0 (tesseract.esm.min.js, worker.min.js) - Apache License 2.0
+  https://github.com/naptha/tesseract.js
+- tesseract.js-core 7.0.0 (core/*.wasm.js), a WebAssembly build of Tesseract OCR - Apache License 2.0
+  https://github.com/naptha/tesseract.js-core  /  https://github.com/tesseract-ocr/tesseract
+- English language data, tessdata 4.0.0 best_int (eng.traineddata.gz) - Apache License 2.0
+  https://github.com/tesseract-ocr/tessdata_best
+
+The full Apache License 2.0 text is in LICENSE-Apache-2.0.txt.

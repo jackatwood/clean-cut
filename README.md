@@ -20,11 +20,15 @@ browser. The movie is never uploaded: it's cleaned inside the browser tab and sa
 - It uses the movie's own English subtitles, or a subtitle file you drop along with the movie
   (`Movie.srt`, `Movie.en.srt`, or a folder with `Subs/English.srt`). The file is checked against the sound
   and lined up if its timing is off.
+- Picture subtitles (Blu-ray PGS and DVD VobSub) work too: it reads the words in each picture with
+  [Tesseract](https://github.com/naptha/tesseract.js), which adds about a minute for a full movie and downloads
+  about 7 MB the first time. A word can be misread now and then (more often on blurry DVD subtitles), so check the
+  muted lines.
 - After the scan you choose which lines with God, Jesus, Christ or Lord to keep, like the Mac app.
 - Settings are kept in your browser. The word list is hidden until you click **Show the word list**, and
   the words are starred out. "Crap" and "jeez" are never muted.
 - It can't make subtitles from the sound, and it works best for movies up to about 2 GB. For bigger
-  movies or movies with no subtitles, use the Mac app.
+  movies or movies with no subtitles at all, use the Mac app.
 
 ## How it works
 

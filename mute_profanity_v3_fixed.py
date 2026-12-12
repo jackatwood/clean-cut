@@ -82,7 +82,6 @@ RULES = {
     "cock": r"\bc+o+c+k+(?:s|sucker|suckers|sucking|head)?\b",
     "pussy": r"\bp+u+s+s+(?:y|ies)\b",
     "piss": r"\bp+i+s+s+\w*",
-    "crap": r"\bc+r+a+p+(?:s|py|ped|ping|per)?\b",
     "hell": r"\bh+e+l+l+(?:s|a|uva|ish)?\b",
     "douche": r"\bdouch(?:e|es|ebag|ebags|ey)\b",
     "brit": r"\b(?:bollocks|bollocking|wank(?:er|ers|ing|ed)?|tosser|twats?|pricks?"
@@ -96,8 +95,7 @@ RULES = {
     # mild stand-ins: frick, frigging, freaking, effing
     "mild": r"\b(?:fri+ck(?:s|ed|ing|in|in'|en)?|fri+g(?:s|ged|ging|gin|gin')?"
             r"|frea+k(?:ing|in|in')|eff(?:ing|in|in')?)\b",
-    # Jeez and Geez (on their own switch; kept by default)
-    "jeez": r"\b(?:j+e+e+z+|g+e+e+z+|jeezy|jeepers)\b",
+    # (crap, jeez and geez are never muted, so they have no rule)
     # God, Jesus, Christ and Lord: muted unless a line is kept after the scan (see religious_lines)
     "god": r"\bgod\b",
     "jesus": r"\b(?:jesus|jeezus)\b",
@@ -324,7 +322,7 @@ def _describe(stream, index, kind):
             parts.append(CHANNELS.get(channels, "%s ch" % channels))
     else:
         parts.append(SUB_CODECS.get(codec, codec))
-        if codec in IMAGE_SUB_CODECS:
+        if codec in IMAGE_SUB_CODECS and codec not in READABLE_PICTURES:
             usable = False
     if title:
         parts.append('"%s"' % title)
@@ -338,13 +336,14 @@ def _describe(stream, index, kind):
         parts.append("commentary")
     if described:
         parts.append("audio description")
-    if not usable:
-        parts.append("picture-based, can't be read")
+    if codec in IMAGE_SUB_CODECS:
+        parts.append("pictures, read as text" if usable else "pictures, can't be read")
     return {
         "index": index, "label": "%d. %s" % (index + 1, " \u00b7 ".join(parts)),
         "lang": lang, "title": title, "codec": codec, "english": english,
         "default": is_default, "forced": forced, "commentary": commentary,
         "described": described, "sdh": sdh, "usable": usable,
+        "picture": kind != "audio" and codec in IMAGE_SUB_CODECS,
     }
 
 
@@ -375,7 +374,7 @@ def suggest_subtitle(subs):
     usable = [t for t in subs if t["usable"]]
     if not usable:
         return None
-    best = min(usable, key=lambda t: (not t["english"], t["forced"], t["commentary"],
+    best = min(usable, key=lambda t: (not t["english"], t["forced"], t["picture"], t["commentary"],
                                       t["sdh"], not t["default"], t["index"]))
     return best["index"]
 
@@ -384,17 +383,387 @@ def suggest_subtitle(subs):
 # Subtitles
 # --------------------------------------------------------------------------
 def english_track(subs):
-    """The best English text subtitle track inside the movie, or None."""
+    """The best English subtitle track inside the movie (text before pictures), or None."""
     usable = [t for t in subs if t["usable"] and t["english"]]
     if not usable:
         return None
-    return min(usable, key=lambda t: (t["forced"], t["commentary"], t["sdh"],
+    return min(usable, key=lambda t: (t["forced"], t["picture"], t["commentary"], t["sdh"],
                                       not t["default"], t["index"]))["index"]
 
 
 def extract_srt(video, sub_index, dest):
     run(["ffmpeg", "-y", "-v", "error", "-i", video,
          "-map", "0:s:%d" % sub_index, "-c:s", "srt", dest])
+
+
+# --------------------------------------------------------------------------
+# Picture subtitles (Blu-ray PGS and DVD VobSub)
+# The pictures are copied out with ffmpeg, unpacked here, and the words in each one are
+# read with Apple's built-in text recognition (the small cleancut-ocr helper).
+# --------------------------------------------------------------------------
+READABLE_PICTURES = {"hdmv_pgs_subtitle", "dvd_subtitle"}
+OCR_SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cleancut_ocr.swift")
+
+
+def find_ocr_helper():
+    """The picture reader: shipped inside the app, or built once from cleancut_ocr.swift."""
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cleancut-ocr")
+    if os.access(here, os.X_OK):
+        return here
+    built = os.path.join(CLEANCUT_HOME, "cleancut-ocr")
+    if os.access(built, os.X_OK) and (not os.path.isfile(OCR_SOURCE)
+                                      or os.path.getmtime(built) >= os.path.getmtime(OCR_SOURCE)):
+        return built
+    if os.path.isfile(OCR_SOURCE) and shutil.which("swiftc"):
+        os.makedirs(CLEANCUT_HOME, exist_ok=True)
+        run(["swiftc", "-O", OCR_SOURCE, "-o", built])
+        return built
+    raise RuntimeError("The picture-subtitle reader is missing. Download Clean Cut again.")
+
+
+def _packets(data, crc_text):
+    """ffmpeg's framecrc list (time and size of each packet) + the raw bytes -> packets."""
+    tb, out, at = 1 / 1000, [], 0
+    for line in crc_text.splitlines():
+        m = re.match(r"#tb 0: (\d+)/(\d+)", line)
+        if m:
+            tb = int(m.group(1)) / int(m.group(2))
+            continue
+        if not line or line.startswith("#"):
+            continue
+        p = [x.strip() for x in line.split(",")]
+        if len(p) < 5:
+            continue
+        pts, dur, size = int(p[2]), int(p[3]), int(p[4])
+        out.append((pts * tb, dur * tb if 0 < dur < 4e9 else 0, data[at:at + size]))
+        at += size
+    return out
+
+
+def _pgs_segments(d):
+    i = 0
+    while i + 3 <= len(d):
+        if d[i:i + 2] == b"PG" and i + 13 <= len(d):
+            i += 10
+        typ, ln = d[i], (d[i + 1] << 8) | d[i + 2]
+        if i + 3 + ln > len(d):
+            break
+        yield typ, d[i + 3:i + 3 + ln]
+        i += 3 + ln
+
+
+def _pgs_draw(data, w, h, out, ow, ox, oy, lum):
+    i = x = y = 0
+    n_data = len(data)
+    while i < n_data and y < h:
+        b = data[i]; i += 1
+        if b:
+            c, n = b, 1
+        else:
+            b2 = data[i]; i += 1
+            if b2 == 0:
+                x, y = 0, y + 1
+                continue
+            n = b2 & 0x3F
+            if b2 & 0x40:
+                n = (n << 8) | data[i]; i += 1
+            c = 0
+            if b2 & 0x80:
+                c = data[i]; i += 1
+        v = lum[c]
+        if v != 255 and x < w:
+            k = min(n, w - x)
+            row = (oy + y) * ow + ox + x
+            out[row:row + k] = bytes([v]) * k
+        x += n
+
+
+def _pgs_events(packets):
+    palettes, objects, events = {}, {}, []
+    pcs = opened = None
+    for t, _, d in packets:
+        for typ, s in _pgs_segments(d):
+            if typ == 0x14:
+                pal = palettes.setdefault(s[0], {})
+                for i in range(2, len(s) - 4, 5):
+                    pal[s[i]] = (s[i + 1], s[i + 4])
+            elif typ == 0x15:
+                oid = (s[0] << 8) | s[1]
+                if s[3] & 0x80:
+                    objects[oid] = {"w": (s[7] << 8) | s[8], "h": (s[9] << 8) | s[10], "parts": [s[11:]]}
+                elif oid in objects:
+                    objects[oid]["parts"].append(s[4:])
+            elif typ == 0x16:
+                n, lst, i = s[10], [], 11
+                for _ in range(n):
+                    if i + 8 > len(s):
+                        break
+                    lst.append(((s[i] << 8) | s[i + 1], (s[i + 4] << 8) | s[i + 5], (s[i + 6] << 8) | s[i + 7]))
+                    i += 16 if s[i + 3] & 0x80 else 8
+                pcs = (s[9], lst, t)
+            elif typ == 0x80 and pcs:
+                if opened:
+                    opened["end"] = pcs[2]
+                    opened = None
+                pal_id, lst, start = pcs
+                pal = palettes.get(pal_id)
+                objs = [(x, y, objects[o]) for o, x, y in lst if o in objects]
+                if pal and objs:
+                    lum = bytearray(b"\xff" * 256)
+                    for k, (yy, a) in pal.items():
+                        lum[k] = 255 - round(max(0, min(255, (yy - 16) * 255 / 219)) * a / 255)
+                    opened = {"start": start, "end": 0, "kind": "pgs", "lum": bytes(lum),
+                              "objs": [(x, y, o["w"], o["h"], b"".join(o["parts"])) for x, y, o in objs]}
+                    events.append(opened)
+                pcs = None
+    if opened:
+        opened["end"] = opened["start"] + 4
+    return [e for e in events if e["end"] > e["start"]]
+
+
+def _dvd_palette(header):
+    m = re.search(rb"palette:\s*([0-9a-fA-F]{6}(?:\s*,\s*[0-9a-fA-F]{6}){15})", header or b"")
+    if not m:
+        return None
+    out = []
+    for h in m.group(1).split(b","):
+        v = int(h.strip(), 16)
+        out.append(0.299 * (v >> 16) + 0.587 * (v >> 8 & 255) + 0.114 * (v & 255))
+    return out
+
+
+def _dvd_events(packets, palette):
+    events = []
+    for t, dur, d in packets:
+        if len(d) < 4:
+            continue
+        size, ctrl = (d[0] << 8) | d[1], (d[2] << 8) | d[3]
+        if size > len(d) or ctrl >= size:
+            continue
+        colors, alpha = [0, 1, 2, 3], [0, 15, 15, 15]
+        x1 = y1 = 0
+        x2 = y2 = -1
+        off1 = off2 = 4
+        on = off = None
+        at, guard = ctrl, 0
+        while at + 4 <= size and guard < 64:
+            guard += 1
+            raw, nxt = (d[at] << 8) | d[at + 1], (d[at + 2] << 8) | d[at + 3]
+            delay = None if raw == 0xFFFF else raw * 1024 / 90000
+            i = at + 4
+            while i < size:
+                cmd = d[i]; i += 1
+                if cmd in (0, 1):
+                    if on is None:
+                        on = delay or 0
+                elif cmd == 2:
+                    if delay is not None:
+                        off = delay
+                elif cmd == 3:
+                    colors = [d[i + 1] & 15, d[i + 1] >> 4, d[i] & 15, d[i] >> 4]; i += 2
+                elif cmd == 4:
+                    alpha = [d[i + 1] & 15, d[i + 1] >> 4, d[i] & 15, d[i] >> 4]; i += 2
+                elif cmd == 5:
+                    x1 = (d[i] << 4) | (d[i + 1] >> 4); x2 = ((d[i + 1] & 15) << 8) | d[i + 2]
+                    y1 = (d[i + 3] << 4) | (d[i + 4] >> 4); y2 = ((d[i + 4] & 15) << 8) | d[i + 5]; i += 6
+                elif cmd == 6:
+                    off1 = (d[i] << 8) | d[i + 1]; off2 = (d[i + 2] << 8) | d[i + 3]; i += 4
+                else:
+                    break
+            if nxt == at or nxt >= size:
+                break
+            at = nxt
+        w, h = x2 - x1 + 1, y2 - y1 + 1
+        if w <= 0 or h <= 0 or on is None:
+            continue
+        lum = bytes(255 - round((palette[colors[k]] if palette else (0, 255, 0, 128)[k]) * alpha[k] / 15)
+                    for k in range(4))
+        end = t + off if off is not None and off > on else t + dur if dur else 0
+        events.append({"start": t + on, "end": end, "kind": "dvd", "lum": lum, "w": w, "h": h,
+                       "data": d, "offs": (off1, off2), "ctrl": ctrl, "guessed": not end})
+    for k, e in enumerate(events):
+        if not e["end"]:
+            e["end"] = min(events[k + 1]["start"], e["start"] + 6) if k + 1 < len(events) else e["start"] + 4
+    return [e for e in events if e["end"] > e["start"]]
+
+
+def _dvd_draw(e, out):
+    d, w, h, lum, limit = e["data"], e["w"], e["h"], e["lum"], e["ctrl"]
+    pos = [e["offs"][0] * 2, e["offs"][1] * 2]
+    for y in range(h):
+        f = y & 1
+        x = 0
+
+        def nib():
+            p = pos[f]; pos[f] += 1
+            b = d[p >> 1]
+            return b & 15 if p & 1 else b >> 4
+        while x < w and (pos[f] >> 1) < limit:
+            v = nib()
+            if v < 0x4:
+                v = (v << 4) | nib()
+                if v < 0x10:
+                    v = (v << 4) | nib()
+                    if v < 0x40:
+                        v = (v << 4) | nib()
+            n, c = v >> 2, v & 3
+            if n == 0:
+                n = w - x
+            val = lum[c]
+            if val != 255:
+                k = min(n, w - x)
+                out[y * w + x:y * w + x + k] = bytes([val]) * k
+            x += n
+        if pos[f] & 1:
+            pos[f] += 1
+
+
+def _paint(e, margin=16):
+    """Black letters on white, trimmed to the words. Returns (w, h, bytes) or None."""
+    if e["kind"] == "pgs":
+        x0 = min(o[0] for o in e["objs"]); y0 = min(o[1] for o in e["objs"])
+        w = max(o[0] + o[2] for o in e["objs"]) - x0; h = max(o[1] + o[3] for o in e["objs"]) - y0
+        raw = bytearray(b"\xff" * (w * h))
+        for x, y, ow, oh, data in e["objs"]:
+            _pgs_draw(data, ow, oh, raw, w, x - x0, y - y0, e["lum"])
+    else:
+        w, h = e["w"], e["h"]
+        raw = bytearray(b"\xff" * (w * h))
+        _dvd_draw(e, raw)
+    rows = [y for y in range(h) if min(raw[y * w:(y + 1) * w]) < 160]
+    if not rows:
+        return None
+    cols = [x for x in range(w) if min(raw[x::w]) < 160]
+    ya, yb, xa, xb = rows[0], rows[-1], cols[0], cols[-1]
+    cw, ch = xb - xa + 1 + 2 * margin, yb - ya + 1 + 2 * margin
+    img = bytearray(b"\xff" * (cw * ch))
+    for y in range(ya, yb + 1):
+        img[(y - ya + margin) * cw + margin:(y - ya + margin) * cw + margin + xb - xa + 1] = raw[y * w + xa:y * w + xb + 1]
+    if e["kind"] == "dvd":   # small DVD letters read better drawn twice as big
+        big = bytearray()
+        for y in range(ch):
+            row = bytes(b for b in img[y * cw:(y + 1) * cw] for _ in (0, 1))
+            big += row + row
+        img, cw, ch = big, cw * 2, ch * 2
+    return cw, ch, bytes(img)
+
+
+def _write_png(path, w, h, gray):
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    rows = b"".join(b"\0" + gray[y * w:(y + 1) * w] for y in range(h))
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
+
+
+def tidy_ocr(text):
+    """Common misreads in subtitle text."""
+    out = []
+    for line in text.split("\n"):
+        line = line.replace("|", "I")
+        line = re.sub(r"([a-z,]\s+)Is\b", r"\1is", line)
+        line = re.sub(r"\bl(?=['’](?:m|ll|d|ve)\b)", "I", line)
+        line = re.sub(r"(^|[\s\"“-])l(?=\s|$|[,.!?])", r"\1I", line)
+        line = re.sub(r"(\b[a-z]+\s)1(?=[?!.,]|$)", r"\1I", line)
+        line = re.sub(r"(\w)\s+([?!,;:])", r"\1\2", line)
+        line = re.sub(r"\s+", " ", line).strip()
+        if line:
+            out.append(line)
+    return "\n".join(out)
+
+
+def read_picture_subs(video, sub_index, codec, dest, progress=None):
+    """Copy out a picture subtitle track, read the words in every picture and write an .srt.
+    progress(text) is told how far along it is. Returns the number of lines."""
+    helper = find_ocr_helper()
+    with tempfile.TemporaryDirectory() as tmp:
+        if progress:
+            progress("Copying out the picture subtitles")
+        bin_, crc, mkv = (os.path.join(tmp, n) for n in ("pics.bin", "pics.crc", "pics.mkv"))
+        m = ["-map", "0:s:%d" % sub_index, "-c", "copy"]
+        cmd = ["ffmpeg", "-y", "-v", "error", "-i", video] + m + ["-f", "data", bin_] + m + ["-f", "framecrc", crc]
+        dvd = codec == "dvd_subtitle"
+        if dvd:
+            cmd += m + ["-f", "matroska", mkv]
+        run(cmd)
+        with open(bin_, "rb") as f:
+            data = f.read()
+        with open(crc, encoding="utf-8", errors="replace") as f:
+            packets = _packets(data, f.read())
+        if dvd:
+            with open(mkv, "rb") as f:
+                events = _dvd_events(packets, _dvd_palette(f.read(65536)))
+        else:
+            events = _pgs_events(packets)
+        if not events:
+            raise RuntimeError("This subtitle track has no pictures in it.")
+        # Same picture shown again (common on Blu-ray): read it once.
+        keys, unique = {}, []
+        for e in events:
+            k = hashlib.sha1(e["lum"] + b"".join(o[4] for o in e["objs"]) if e["kind"] == "pgs"
+                             else e["lum"] + e["data"][4:e["ctrl"]]).hexdigest()
+            e["key"] = k
+            if k not in keys:
+                keys[k] = len(unique)
+                unique.append(e)
+        if progress:
+            progress("Unpacking %d pictures" % len(unique))
+        files = []
+        for n, e in enumerate(unique):
+            if progress and n % 50 == 0:
+                progress("Unpacking the pictures: %d of %d" % (n, len(unique)))
+            im = _paint(e)
+            if im:
+                p = os.path.join(tmp, "%05d.png" % n)
+                _write_png(p, *im)
+                files.append((n, p))
+        texts = [""] * len(unique)
+        cbk = getattr(_WATCH, "callback", None)
+        try:
+            proc = subprocess.Popen([helper], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
+        except OSError as exc:
+            raise RuntimeError("The picture-subtitle reader couldn't start on this Mac (%s). "
+                               "Use a subtitle file or make subtitles from the audio instead." % exc)
+        if cbk:
+            cbk(proc)
+        try:
+            proc.stdin.write("".join(p + "\n" for _, p in files))
+            proc.stdin.close()
+            for line in proc.stdout:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                texts[files[r["i"]][0]] = tidy_ocr(r.get("text", ""))
+                if progress:
+                    progress("Reading the words in the picture subtitles: %d of %d" % (r.get("done", 0), len(files)))
+            err = proc.stderr.read()
+            if proc.wait() != 0:
+                raise RuntimeError("The picture-subtitle reader stopped: " + err.strip()[-300:])
+        finally:
+            if cbk:
+                cbk(None)
+    cues = []
+    for e in events:
+        text = texts[keys[e["key"]]]
+        if not text:
+            continue
+        end = e["end"]
+        if e.get("guessed"):
+            end = min(end, e["start"] + max(1.5, min(6, 0.8 + len(text) * 0.065)))
+        if cues and cues[-1][2] == text and e["start"] - cues[-1][1] < 0.25:
+            cues[-1][1] = max(cues[-1][1], end)
+        else:
+            cues.append([e["start"], end, text])
+    if not cues:
+        raise RuntimeError("No words could be read in these picture subtitles.")
+    write_srt(cues, dest)
+    return len(cues)
 
 
 # --------------------------------------------------------------------------
@@ -792,37 +1161,34 @@ def _whole_word(words):
 # --------------------------------------------------------------------------
 # What each word rule covers, for the Settings page. God, Jesus, Christ and Lord are set
 # line by line after each scan (religious_lines).
+# Shown starred in Settings, so the words aren't spelled out.
 WORD_LABELS = [
-    ("fuck", "fuck", "and every form: motherfucker, fucking ..."),
-    ("shit", "shit", "bullshit, shitty, dipshit ..."),
-    ("cunt", "cunt", ""),
-    ("bitch", "bitch", "bitchy, sons of bitches ..."),
-    ("bastard", "bastard", ""),
-    ("whore", "whore", ""),
-    ("slut", "slut", ""),
-    ("slurs", "racial and gay slurs", "the n-word, f-word slur"),
-    ("dick", "dick", "dickhead ..."),
-    ("cock", "cock", "cocksucker ..."),
-    ("pussy", "pussy", ""),
-    ("ass", "ass", "asshole, jackass, dumbass ..."),
-    ("arse", "arse", "arsehole"),
-    ("brit", "British swear words", "bollocks, wanker, tosser, twat, prick, bugger"),
-    ("douche", "douche", "douchebag"),
-    ("goddam", "goddamn", "goddammit"),
-    ("damn", "damn", "damned, damnit ..."),
-    ("dammit", "dammit", ""),
-    ("hell", "hell", "what the hell, go to hell"),
-    ("crap", "crap", "crappy"),
-    ("jeez", "jeez", "geez, jeepers"),
-    ("piss", "piss", "pissed, pissing ..."),
-    ("obscured", "already-starred spellings", "f**k, sh*t, b*tch in the subtitles"),
-    ("sexual", "sexual words", "sex, sexy, horny, porn, boobs, tits, penis, blowjob ..."),
-    ("mild", "mild words", "frick, fricking, frigging, freaking, effing"),
+    ("fuck", "f**k", "every form: motherf****r, f***ing ..."),
+    ("shit", "sh*t", "bulls**t, sh***y ..."),
+    ("cunt", "c**t", ""),
+    ("bitch", "b***h", "b****y, sons of b*****s ..."),
+    ("bastard", "b*****d", ""),
+    ("whore", "wh**e", ""),
+    ("slut", "sl*t", ""),
+    ("slurs", "racial and gay slurs", ""),
+    ("dick", "d**k", "d**khead ..."),
+    ("cock", "c**k", "c**ks****r ..."),
+    ("pussy", "p***y", ""),
+    ("ass", "a**", "a**hole, jacka**, dumba** ..."),
+    ("arse", "a**e", "a**ehole"),
+    ("brit", "British swear words", "b*****ks, w****r, t****r, tw*t, pr*ck, b****r"),
+    ("douche", "d****e", "d****ebag"),
+    ("goddam", "godd**n", "godd**mit"),
+    ("damn", "d**n", "d**ned, d**nit ..."),
+    ("dammit", "d**mit", ""),
+    ("hell", "h**l", "what the h**l ..."),
+    ("piss", "p**s", "p**sed, p**sing ..."),
+    ("sexual", "sexual words", "s*x, s*xy, h***y, p**n, b**bs, t*ts ..."),
+    ("mild", "mild words", "fr**k, fr***ing, fr****ng, fr***ing, e**ing"),
+    ("obscured", "already-starred spellings", "words the subtitles already starred out"),
 ]
-ALLOWED_BY_DEFAULT = ("crap", "jeez")
 DEFAULT_SETTINGS = {
-    "words": {rule: "allow" if rule in ALLOWED_BY_DEFAULT else "mute"
-              for rule, _, _ in WORD_LABELS},   # rule -> "mute" or "allow"
+    "words": {rule: "mute" for rule, _, _ in WORD_LABELS},   # rule -> "mute" or "allow"
     "dick_name": True,          # leave "Dick" (capital D) alone: it's a name
     "extra_words": [],          # more words to mute
     "whole_line": True,         # mute the whole subtitle line (False: just the word)
@@ -1118,7 +1484,7 @@ def main():
         if not 0 <= sub_index < len(subs):
             sys.exit("--subtitle-track must be between 0 and %d." % (len(subs) - 1))
         if not subs[sub_index]["usable"]:
-            sys.exit("Subtitle track %d is picture-based and can't be read as text. Pick another." % sub_index)
+            sys.exit("Subtitle track %d is a kind of picture subtitle Clean Cut can't read. Pick another." % sub_index)
     else:
         # 1st: English text subtitles inside the movie. 2nd: a subtitle file next to the
         # movie. 3rd: make them from the audio.
@@ -1127,7 +1493,7 @@ def main():
             sub_index = english
         else:
             tried.append("Built in: " + ("this movie has no subtitles built in." if not subs else
-                         "no English text subtitles (picture subtitles can't be read as text)."))
+                         "no English subtitles that can be read."))
             for src in find_sidecar_subs(args.input):
                 try:
                     args.srt = from_folder(src)
@@ -1156,13 +1522,16 @@ def main():
         say("STAGE: Reading the subtitle track")
         srt_in = args.srt or os.path.join(tmp, "chosen_subs.srt")
         try:
-            if sub_index is not None:
+            if sub_index is not None and subs[sub_index]["picture"]:
+                say("STAGE: Reading the words in the picture subtitles")
+                read_picture_subs(args.input, sub_index, subs[sub_index]["codec"], srt_in, say)
+            elif sub_index is not None:
                 extract_srt(args.input, sub_index, srt_in)
             full_cues = parse_srt(srt_in)
         except subprocess.CalledProcessError as exc:
             sys.exit("Couldn't read subtitle track %d as text: %s" % (sub_index, (exc.stderr or "").strip()[-300:]))
-        except OSError as exc:
-            sys.exit("Couldn't read the subtitle file: %s" % exc)
+        except (OSError, RuntimeError) as exc:
+            sys.exit("Couldn't read the subtitles: %s" % exc)
         if not full_cues:
             sys.exit("The subtitles have no readable lines.")
 

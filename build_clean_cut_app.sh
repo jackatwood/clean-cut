@@ -136,6 +136,21 @@ cp "$CORE" "$RES/mute_profanity_v3_fixed.py"
 cmp -s "$CORE" "$RES/mute_profanity_v3_fixed.py" && cmp -s "$UI" "$RES/movie_muter_ui.py" \
   || { say "Build check failed: the app's copy of the code doesn't match this folder."; exit 1; }
 
+# The picture-subtitle reader (uses the Mac's built-in text recognition).
+OCR_SRC="$DIR/cleancut_ocr.swift"
+if [ -f "$OCR_SRC" ]; then
+  cp "$OCR_SRC" "$RES/cleancut_ocr.swift"
+  if command -v swiftc >/dev/null 2>&1; then
+    say "Building the picture-subtitle reader (about a minute) ..."
+    if swiftc -O -target arm64-apple-macos11 "$OCR_SRC" -o "$TMP/ocr-arm64" 2>/dev/null \
+       && swiftc -O -target x86_64-apple-macos11 "$OCR_SRC" -o "$TMP/ocr-x86_64" 2>/dev/null; then
+      lipo -create "$TMP/ocr-arm64" "$TMP/ocr-x86_64" -output "$RES/cleancut-ocr"
+    else
+      swiftc -O "$OCR_SRC" -o "$RES/cleancut-ocr" || say "Couldn't build the picture-subtitle reader; it will be built the first time it's needed."
+    fi
+  fi
+fi
+
 # Optional custom icon: put a square clean_cut_icon.png next to this builder.
 (
   if [ -f "$LOGO" ]; then

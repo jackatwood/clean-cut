@@ -135,6 +135,7 @@ class Job(object):
         self.sub_track = None
         self.track_desc = ""
         self.sub_note = ""
+        self.sub_tracks = []
         self.stage = "Reading the movie's tracks"
         self.started_at = None
 
@@ -237,6 +238,7 @@ def inspect_job(job):
             return fail(job, "I can't read that file as a video.",
                         "ffprobe couldn't open it. Is it a movie file?\n\n" + str(exc))
         audio, subs = c.list_tracks(streams)
+        job.sub_tracks = subs
         if not audio:
             return fail(job, "This file has no audio track, so there's nothing to mute.")
         job.audio_options = [{"i": t["index"], "label": t["label"]} for t in audio]
@@ -258,7 +260,10 @@ def inspect_job(job):
             # so there's no "Automatic" choice.
             job.sub_options = [o for o in job.sub_options if o["i"] != -2]
             job.sub_default = -1
-        if job.english_track is not None:
+        if job.english_track is not None and subs[job.english_track]["picture"]:
+            job.fallback = ("the English picture subtitles built into the movie. It reads the words in each picture "
+                            "with your Mac's built-in text recognition, which takes a minute or two")
+        elif job.english_track is not None:
             job.fallback = "the English subtitles built into the movie"
         elif job.sidecars:
             job.fallback = "the subtitle file " + sidecar_label(job, job.sidecars[0])
@@ -268,7 +273,7 @@ def inspect_job(job):
             if not subs:
                 job.sub_note = "This movie has no subtitles built in."
             elif c.suggest_subtitle(subs) is None:
-                job.sub_note = "This movie's built-in subtitles are pictures, which can't be read as text."
+                job.sub_note = "This movie's built-in subtitles are a kind of picture Clean Cut can't read."
             else:
                 job.sub_note = "This movie has no English subtitles built in."
     except Exception as exc:
@@ -313,7 +318,7 @@ def start_job(job, audio, sub):
         if not a:
             return "That audio track isn't available."
         if not s:
-            return "That subtitle track is picture-based and can't be read. Pick another one."
+            return "Clean Cut can't read that kind of picture subtitle. Pick another one."
         if sub == -3:
             return "Choose a subtitle file first."
         if sub <= -10 and -10 - sub >= len(job.sidecars):
@@ -453,7 +458,16 @@ def scan(job):
     with tempfile.TemporaryDirectory() as tmp:
         srt = job.srt_path or os.path.join(tmp, "subs.srt")
         try:
-            if not job.srt_path:
+            track = job.sub_tracks[job.sub_track] if not job.srt_path else None
+            if track and track["picture"]:
+                def seen(text):
+                    checkpoint(job)
+                    job.stage = text
+                job.stage = "Reading the words in the picture subtitles"
+                c.read_picture_subs(job.path, job.sub_track, track["codec"], srt, seen)
+                job.sub_note = ("The words were read from picture subtitles. A word can be misread now and then, "
+                                "so check the muted lines.")
+            elif not job.srt_path:
                 c.extract_srt(job.path, job.sub_track, srt)
             cues = c.parse_srt(srt)
         except subprocess.CalledProcessError as exc:
@@ -1241,12 +1255,16 @@ body.in-settings #drop, body.in-settings #listHead, body.in-settings #jobs, body
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>Words</h3><div class="bulk"><button class="link" data-bulk="words:mute">Mute all</button><button class="link" data-bulk="words:allow">Allow all</button></div></div>
-      <p class="card-note">Each word also covers the forms listed under it.</p>
-      <div class="rows" id="wordRows"></div>
-      <div class="row switch-row">
-        <div><b>Leave &ldquo;Dick&rdquo; alone when it&rsquo;s a name</b><small>With a capital D, like Dick Van Dyke or Moby Dick. Lower-case &ldquo;dick&rdquo; follows the setting above.</small></div>
-        <label class="switch"><input type="checkbox" id="dickName"><span></span></label>
+      <div class="card-head"><h3>Words to mute</h3></div>
+      <p class="card-note" id="wordsNote">Every swear word is muted. God, Jesus, Christ and Lord are handled after each scan, line by line.</p>
+      <button class="btn quiet" type="button" id="toggleWords">Show the word list</button>
+      <div id="wordList" hidden>
+        <div class="bulk" style="margin:14px 0 4px"><button class="link" data-bulk="words:mute">Mute all</button><button class="link" data-bulk="words:allow">Allow all</button></div>
+        <div class="rows" id="wordRows"></div>
+        <div class="row switch-row">
+          <div><b>Leave the name alone</b><small>With a capital D, d**k is left alone as a name (like Moby D**k). Lower-case follows the setting above.</small></div>
+          <label class="switch"><input type="checkbox" id="dickName"><span></span></label>
+        </div>
       </div>
     </div>
 
@@ -1395,6 +1413,8 @@ function buildPicker(n, j){
     if(v === "-2"){
       t = (j.sub_note ? j.sub_note + " " : "") + "Clean Cut will use " + j.fallback + ".";
       if(j.fallback.indexOf("audio") !== -1) t += " " + gen;
+    }else if(Number(v) >= 0 && /pictures, read as text/.test(sel.options[sel.selectedIndex].textContent)){
+      t = "These subtitles are pictures. Clean Cut reads the words in each one with your Mac's built-in text recognition, which takes a minute or two.";
     }else if(Number(v) <= -10){
       t = "Clean Cut checks the file against the movie's sound and lines it up if the timing is off.";
     }else if(v === "-1"){
@@ -1589,6 +1609,9 @@ function segRow(label, note, example, kind, id, choices){
 function paintSeg(seg, v){ [].forEach.call(seg.children, function(b){ b.setAttribute("aria-pressed", b.dataset.v === v ? "true" : "false"); }); }
 function paintAll(){
   [].forEach.call(document.querySelectorAll(".seg[data-kind]"), function(seg){ paintSeg(seg, SET[seg.dataset.kind][seg.dataset.id]); });
+  var allowed = Object.keys(SET.words).filter(function(k){ return SET.words[k] === "allow"; }).length;
+  $("#wordsNote").textContent = "Every swear word is muted" + (allowed ? ", except " + allowed + (allowed === 1 ? " group" : " groups") + " you allowed" : "") +
+    ". God, Jesus, Christ and Lord are handled after each scan, line by line.";
   $("#dickName").checked = SET.dick_name;
   $("#keepSubs").checked = SET.keep_original_subs;
   $("#extraWords").value = SET.extra_words.join(", ");
@@ -1610,7 +1633,10 @@ function buildSettings(data){
   data.words.forEach(function(x){ w.appendChild(segRow(x.word, x.note, "", "words", x.id, [["mute","Mute"],["allow","Allow"]])); });
   setBuilt = true; paintAll();
 }
+function showWords(open){ $("#wordList").hidden = !open; $("#toggleWords").textContent = open ? "Hide the word list" : "Show the word list"; }
+$("#toggleWords").addEventListener("click", function(){ showWords($("#wordList").hidden); });
 function openSettings(){
+  showWords(false);
   document.body.classList.add("in-settings"); $("#settingsView").hidden = false; window.scrollTo(0, 0);
   api("/api/settings", {}).then(buildSettings).catch(function(){ toast("Couldn't load settings.", true); });
 }

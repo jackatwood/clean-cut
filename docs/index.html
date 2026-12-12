@@ -175,7 +175,7 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
 <div class="wrap">
   <nav>
     <a class="brand" href="#"><img src="logo.png" alt=""><span>Clean <b>Cut</b></span></a>
-    <div class="links"><a href="app/">Use it online</a><a href="#try">Try it</a><a href="#setup">Get it</a><a href="https://github.com/jackatwood/clean-cut">GitHub</a></div>
+    <div class="links"><a href="#try">Try it</a><a href="#setup">Get it</a><a href="https://github.com/jackatwood/clean-cut">GitHub</a></div>
   </nav>
 
   <header class="hero">
@@ -184,9 +184,9 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
       <p class="lede">Clean Cut is a free Mac app that makes a family-friendly copy of a movie. It finds the swear words in the subtitles, <strong>silences those lines</strong>, and stars them out on screen.</p>
       <div class="ctas">
         <a class="btn blue" href="https://github.com/jackatwood/clean-cut/releases/latest/download/Clean-Cut.zip">Download for Mac</a>
-        <a class="btn quiet" href="app/">Use it online</a>
+        <a class="btn quiet" href="#try">Try the demo</a>
       </div>
-      <p class="small">Free. Runs on your computer, nothing is uploaded. The online version works in your browser, no install needed.</p>
+      <p class="small">Free. Runs on your Mac, nothing is uploaded.</p>
     </div>
     <div class="screen" id="hero" aria-label="Example: a subtitle where the swear word is muted and starred out">
       <div class="scene"></div>
@@ -202,7 +202,7 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
     <h2>How it works</h2>
     <p class="intro">Drop a movie on the app. A few minutes later there's a clean copy next to it. Your original is never changed.</p>
     <ol class="steps">
-      <li><h3>It reads the subtitles</h3><p>It uses the English subtitles built into the movie. None? It uses a subtitle file that goes with the movie and lines it up with the sound. Last resort, it listens to the movie and writes its own.</p></li>
+      <li><h3>It reads the subtitles</h3><p>It uses the English subtitles built into the movie, even Blu-ray and DVD picture subtitles (your Mac reads the words in them). None? It uses a subtitle file that goes with the movie and lines it up with the sound. Last resort, it listens to the movie and writes its own.</p></li>
       <li><h3>It mutes each bad line</h3><p>Every line with a swear word goes silent for as long as it's on screen. The picture isn't touched, so quality stays the same.</p></li>
       <li><h3>You get two subtitle tracks</h3><p><strong>Full Movie</strong> has every line with swear words starred out. <strong>Mute Context</strong> shows only the muted lines, so you can follow what was said.</p></li>
     </ol>
@@ -217,7 +217,7 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
       <div class="picker-list" role="group" aria-label="Sample movies">
         <p>Sample movies</p>
         <button class="movie-btn" data-m="0" aria-pressed="true"><strong>Lake Weekend.mp4</strong><span>Has English subtitles</span></button>
-        <button class="movie-btn" data-m="1" aria-pressed="false"><strong>Night Shift.mkv</strong><span>Picture subtitles only</span></button>
+        <button class="movie-btn" data-m="1" aria-pressed="false"><strong>Night Shift.mkv</strong><span>Picture subtitles</span></button>
         <button class="movie-btn" data-m="2" aria-pressed="false"><strong>Paper Planes.mp4</strong><span>Already clean</span></button>
       </div>
       <div class="app">
@@ -240,7 +240,7 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
       <div class="m"><h3>Mute (the starting choice)</h3><ul><li>Oh my God, look at that!</li><li>For God's sake, close the gate!</li><li>Jesus Christ, not again!</li><li>I swear to God</li></ul></div>
       <div><h3>Switch to Keep, for example</h3><ul><li>God bless you, son</li><li>Thank God you're here</li><li>I pray to God every night</li><li>Jesus loves you</li></ul></div>
     </div>
-    <p class="intro" style="margin-top:22px">Settings let you allow any swear word (crap and jeez start allowed), mute sexual words and mild ones like &ldquo;frick&rdquo; and &ldquo;freaking&rdquo;, add your own, mute just the word instead of the whole line, and save as MKV or MP4. &ldquo;Dick&rdquo; with a capital D is left alone as a name.</p>
+    <p class="intro" style="margin-top:22px">Settings let you allow any swear word (the word list stays hidden and starred until you ask to see it; crap and jeez are never muted), mute sexual words and mild ones like &ldquo;frick&rdquo; and &ldquo;freaking&rdquo;, add your own, mute just the word instead of the whole line, and save as MKV or MP4. &ldquo;Dick&rdquo; with a capital D is left alone as a name.</p>
   </div>
 </section>
 
@@ -303,7 +303,7 @@ var MOVIES = [
   {name:"Lake Weekend.mp4", dur:6120, subs:["Built in: English, MP4 text"], gen:false, fb:"the English subtitles built into the movie",
    lines:[[312,"Oh my ****, look at the size of that fish!"],[1404,"What the **** just happened?"],[2210,"Get that **** off the table."],
           [2251,"****, I left the keys in the boat."],[3880,"****! The canoe is drifting!"],[5012,"Who cares what that **** said?"]]},
-  {name:"Night Shift.mkv", dur:7380, subs:["Built in: English, PGS (pictures, can't be read)"], gen:true, fb:"subtitles made from the audio",
+  {name:"Night Shift.mkv", dur:7380, subs:["Built in: English, PGS (pictures, read as text)"], gen:false, pics:true, fb:"the English picture subtitles built into the movie. It reads the words in each picture with your Mac’s built-in text recognition",
    lines:[[655,"Are you **** kidding me?"],[2930,"This place is a **** mess."],[4410,"Oh ****, he's coming back."],[6702,"Get the **** out of here!"]]},
   {name:"Paper Planes.mp4", dur:5400, subs:["Built in: English, SRT"], gen:false, fb:"the English subtitles built into the movie", lines:[]}
 ];
@@ -327,7 +327,7 @@ function choose(i){
     '<label>Subtitles<select class="ps">' + opts + '</select></label>' +
     '<p class="note hint">' + (m.gen ? 'This movie’s built-in subtitles are pictures, which can’t be read as text. ' : '') + 'Clean Cut will use ' + m.fb + '.</p></div>' +
     '<div class="acts"><button class="btn blue" id="go">Clean this movie</button></div>';
-  job.querySelector("#go").addEventListener("click", function(){ var ps = job.querySelector(".ps"); run(m, /Make/.test(ps.options[ps.selectedIndex].text) ? "audio" : m.gen ? "audio" : "built"); });
+  job.querySelector("#go").addEventListener("click", function(){ var ps = job.querySelector(".ps"); run(m, /Make/.test(ps.options[ps.selectedIndex].text) ? "audio" : m.gen ? "audio" : m.pics ? "pics" : "built"); });
 }
 
 function run(m, gen){
@@ -340,12 +340,13 @@ function run(m, gen){
   var st = job.querySelector(".state"), fill = job.querySelector(".fill"), head = job.querySelector(".playhead"),
       s1 = job.querySelector(".s1"), ticks = job.querySelectorAll(".reel i");
   job.querySelector("#stop").addEventListener("click", function(){ choose(MOVIES.indexOf(m)); });
-  var phase = gen === "audio" ? "gen" : "scan", p = 0;
+  var phase = gen === "audio" ? "gen" : gen === "pics" ? "pics" : "scan", p = 0;
   timer = setInterval(function(){
     p += reduce ? 100 : (phase === "enc" ? 2.2 : 4);
     if(p > 100) p = 100;
     fill.style.width = head.style.left = p + "%";
     if(phase === "gen"){ st.textContent = "Making subtitles, " + Math.floor(p) + "%"; s1.textContent = "Writing subtitles"; }
+    else if(phase === "pics"){ st.textContent = "Reading picture subtitles, " + Math.floor(p) + "%"; s1.textContent = "Reading the words in each picture"; }
     else if(phase === "scan"){
       st.textContent = "Reading subtitles"; s1.textContent = "Looking for swear words";
       [].forEach.call(ticks, function(t, k){ if(100 * m.lines[k][0] / m.dur <= p) t.classList.add("on"); });
@@ -354,7 +355,7 @@ function run(m, gen){
     }
     if(p >= 100){
       p = 0;
-      if(phase === "gen"){ phase = "scan"; }
+      if(phase === "gen" || phase === "pics"){ phase = "scan"; }
       else if(phase === "scan"){
         [].forEach.call(ticks, function(t){ t.classList.add("on"); });
         if(!m.lines.length){ clearInterval(timer); return finish(m, gen); }

@@ -17,18 +17,48 @@ the movie's name, to IMDb's title search, so the cleaned copy gets the movie's o
 1. Drop an MP4 (or MKV) on **Clean Cut.app**, or double-click the app and choose a movie.
 2. Clean Cut picks the English audio track and finds subtitles, in this order (you can pick one yourself):
    1. **Built into the movie:** its own English text subtitles.
-   2. **Made from the audio:** see below. This is the last resort because it's the slowest.
+   2. **A subtitle file** that goes with the movie (see below).
+   3. **Made from the audio:** see below. This is the last resort because it's the slowest.
 3. It scans the subtitles for swear words.
-4. Each subtitle line that contains one is silenced for as long as it is on screen.
-5. A new file, `<Movie Name> (cleaned).mkv` (or `.mp4`, see Settings), is saved next to the original. The video isn't
+4. If any lines have God, Jesus or Christ, it lists them so you can choose (see below).
+5. Each subtitle line that contains a swear word is silenced for as long as it is on screen.
+6. A new file, `<Movie Name> (cleaned).mkv` (or `.mp4`, see Settings), is saved next to the original. The video isn't
    re-encoded, so quality is unchanged and it finishes quickly.
 
 MKV files play in VLC, IINA, Infuse, Plex and most TVs, but not in QuickTime Player.
 
+## God, Jesus and Christ
+
+After the scan, Clean Cut lists every line in the movie that has God, Jesus or Christ in it,
+with the word highlighted. **They're all set to Mute.** Switch any line you want to hear to
+**Keep** (or use Keep all), then click **Save the clean copy**. A kept line isn't silenced
+and its words aren't starred out in the subtitles.
+
+## Using your own subtitle file
+
+Clean Cut finds a subtitle file that goes with the movie on its own, if the movie has no
+English subtitles built in. It looks for:
+
+```
+The Prestige.mp4
+The Prestige.srt             (also The Prestige.en.srt, The Prestige.English.srt ...)
+The Prestige.1080p.srt       (anything that starts with the movie's file name)
+Subs/English.srt             (a Subs or Subtitles folder, like many downloads have)
+```
+
+or the only subtitle file in a folder that holds just that one movie. Forced and
+non-English files are skipped. You can also pick **Choose a subtitle file...** in the
+Subtitles menu.
+
+`.srt`, `.vtt`, `.ass` and `.ssa` files work, in any text encoding. Clean Cut checks the file
+against the movie's sound and lines it up if it's early, late or made for a copy at a
+different frame rate. If it can't confirm the timing, it uses the file as it is and tells
+you to check the muted lines.
+
 ## Movies without subtitles
 
 If the movie has no English text subtitles (or only picture subtitles, PGS/VobSub, common on
-Blu-ray rips), Clean Cut makes subtitles from the audio.
+Blu-ray rips) and no subtitle file goes with it, Clean Cut makes subtitles from the audio.
 It listens to the movie with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and writes
 English subtitles, then cleans the movie as usual. It runs on your Mac. The first time, it
 downloads a speech model (about 490 MB). Subtitles made for a movie are kept, so cleaning it
@@ -44,10 +74,6 @@ to the next movie you clean.
 - **Words:** set each swear word to Mute or Allow. Everything starts on Mute.
 - **"Dick" as a name:** on by default, so "Dick" with a capital D (Dick Van Dyke, Moby Dick)
   is left alone. Lower-case "dick" follows the Words setting.
-- **God, Jesus and Christ:** every common phrase is listed (God bless, Thank God, Oh my God,
-  For God's sake, Jesus Christ, In Jesus' name, Jeez, and more), plus "Any other use" for
-  each word. **All of them start on Mute.** Switch the ones you want to hear to Keep. When a
-  line fits more than one phrase, the longer phrase decides.
 - **More words to mute:** your own list, separated by commas.
 - **How it mutes:** the whole subtitle line (default) or just the word, and how much extra
   silence goes around a muted line.
@@ -80,6 +106,11 @@ xattr -cr "/Applications/Clean Cut.app"
 **Build Clean Cut.command**. It checks for Python and ffmpeg, then builds **Clean Cut.app** in
 the same folder.
 
+## Cancel
+
+**Cancel** stops a movie at any point (reading subtitles, checking timing, making
+subtitles, choosing God/Jesus lines or saving), and no half-finished file is left behind.
+
 ## Command line
 
 The engine also works on its own:
@@ -92,6 +123,7 @@ python3 mute_profanity_v3_fixed.py movie.mp4 --skip-words hell,crap
 python3 mute_profanity_v3_fixed.py movie.mp4 --add-words "frick,heck"
 python3 mute_profanity_v3_fixed.py movie.mp4 --word-only    # mute just the word, not the whole line
 python3 mute_profanity_v3_fixed.py movie.mp4 --generate-subs  # make subtitles from the audio
+python3 mute_profanity_v3_fixed.py movie.mp4 --sub-file movie.srt  # use this subtitle file (lined up to the sound)
 ```
 
 ## Note

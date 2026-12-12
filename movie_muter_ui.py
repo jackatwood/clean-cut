@@ -36,11 +36,11 @@ APP_DIR = os.environ.get("MOVIE_MUTER_HOME") or os.path.expanduser(
 STATE_FILE = os.path.join(APP_DIR, "server.json")
 LEAD_PAD = 0.60  # subtitle timing only says roughly when a word is spoken,
 TAIL_PAD = 0.50  # so mute a little early and a little late
-VERSION = "5.4"
+VERSION = "5.5"
 
 DEFAULT_OPTS = {"preview": False}
 ACTIVE = ("probing", "queued", "scanning", "encoding")   # working right now
-BUSY = ACTIVE + ("choose",)                              # working, or waiting for the person's track choice
+BUSY = ACTIVE + ("choose", "review")   # working, or waiting for the person (track choice, God/Jesus lines)
 
 TIME_RE = re.compile(r"time=\s*(-?)(\d+):(\d+):(\d+(?:\.\d+)?)")
 SPEED_RE = re.compile(r"speed=\s*([0-9.]+)x")
@@ -69,6 +69,15 @@ def core():
         spec.loader.exec_module(mod)
         _core[0] = mod
     return _core[0]
+
+
+class Cancelled(Exception):
+    """The person pressed Cancel."""
+
+
+def checkpoint(job):
+    if job.cancel_requested:
+        raise Cancelled()
 
 
 class UserError(Exception):
@@ -103,6 +112,11 @@ class Job(object):
         self.generate = False   # True: make subtitles from the audio with whisper.cpp
         self.srt_path = None    # subtitles from a file in the folder or made from the audio
         self.settings = None    # the Settings page's choices, fixed when the movie starts
+        self.sidecars = []      # subtitle files that go with the movie
+        self.religious = []     # lines with God / Jesus / Christ, for the person to keep or mute
+        self.keep = []          # [line number, text] of the lines they chose to keep
+        self.cue_list = []
+        self.export_next = False   # scanned and reviewed: export when the worker gets to it
         self.english_track = None   # best English text track inside the movie, if any
         self.fallback = ""
         self.gen_percent = None
@@ -148,6 +162,9 @@ class Job(object):
             "nothing": self.nothing,
             "track": self.track_desc,
             "sub_note": self.sub_note,
+            "religious": self.religious,
+            "kept": [k[0] for k in self.keep],
+            "whole_line": bool(self.settings["whole_line"]) if self.settings else True,
             "fallback": self.fallback,
             "stage": self.stage,
             "audio_options": self.audio_options,
@@ -223,17 +240,23 @@ def inspect_job(job):
         if not audio:
             return fail(job, "This file has no audio track, so there's nothing to mute.")
         job.audio_options = [{"i": t["index"], "label": t["label"]} for t in audio]
-        # Automatic (the default): 1st English subtitles inside the movie, 2nd subtitles made
-        # from the audio. Each can also be picked on its own.
+        # Automatic (the default): 1st English subtitles inside the movie, 2nd a subtitle file
+        # that goes with it, 3rd subtitles made from the audio. Each can also be picked alone.
         job.sub_options = [{"i": -2, "label": "Automatic (best available)", "usable": True}]
         job.sub_options += [{"i": t["index"], "label": "Built in: " + re.sub(r"^\d+\.\s*", "", t["label"]), "usable": t["usable"]}
                             for t in subs]
+        job.sidecars = c.find_sidecar_subs(job.path)
+        job.sub_options += [{"i": -10 - k, "label": "File: " + sidecar_label(job, f), "usable": True}
+                            for k, f in enumerate(job.sidecars)]
+        job.sub_options.append({"i": -3, "label": "Choose a subtitle file...", "usable": True})
         job.sub_options.append({"i": -1, "label": "Make subtitles from the audio", "usable": True})
         job.audio_default = c.suggest_audio(audio)
         job.sub_default = -2
         job.english_track = c.english_track(subs)
         if job.english_track is not None:
             job.fallback = "the English subtitles built into the movie"
+        elif job.sidecars:
+            job.fallback = "the subtitle file " + sidecar_label(job, job.sidecars[0])
         else:
             job.fallback = "subtitles made from the audio"
         if job.english_track is None:
@@ -252,6 +275,25 @@ def inspect_job(job):
         job.stage = "Pick the tracks to use"
 
 
+def sidecar_label(job, path):
+    """File name, with the folder it's in when that isn't the movie's own folder."""
+    rel = os.path.relpath(path, os.path.dirname(job.path))
+    return rel if not rel.startswith("..") else os.path.basename(path)
+
+
+def add_sub_file(job, path):
+    """A subtitle file the person picked by hand. Returns the new menu option."""
+    with LOCK:
+        if path in job.sidecars:
+            k = job.sidecars.index(path)
+        else:
+            job.sidecars.append(path)
+            k = len(job.sidecars) - 1
+            job.sub_options.insert(len(job.sub_options) - 2,
+                                   {"i": -10 - k, "label": "File: " + sidecar_label(job, path), "usable": True})
+    return {"i": -10 - k, "label": "File: " + sidecar_label(job, path)}
+
+
 def start_job(job, audio, sub):
     """The person picked their tracks: queue the movie. Returns an error message or ''."""
     with LOCK:
@@ -267,6 +309,10 @@ def start_job(job, audio, sub):
             return "That audio track isn't available."
         if not s:
             return "That subtitle track is picture-based and can't be read. Pick another one."
+        if sub == -3:
+            return "Choose a subtitle file first."
+        if sub <= -10 and -10 - sub >= len(job.sidecars):
+            return "That subtitle file isn't available."
         if sub == -1 and not core().find_whisper():
             return core().WHISPER_MISSING
         job.generate = (sub == -1)
@@ -297,6 +343,7 @@ def make_subtitles(job, c):
     job.stage = "Getting ready to make subtitles"
 
     def progress(step, pct):
+        checkpoint(job)   # stops the speech model download too
         if step == "download":
             job.stage = "Downloading the speech model (one time only, about 490 MB): %d%%" % pct
             job.gen_percent = 0.0
@@ -308,11 +355,12 @@ def make_subtitles(job, c):
 
     def keep(proc):
         job.proc = proc
+        if job.cancel_requested:
+            stop_process(proc)
     try:
         c.generate_srt(job.path, job.audio_track, job.srt_path, progress, keep)
     except Exception as exc:
-        if job.cancel_requested:
-            return
+        checkpoint(job)
         msg = str(exc)
         if msg == c.WHISPER_MISSING:
             raise UserError("Making subtitles needs whisper.cpp.",
@@ -323,23 +371,70 @@ def make_subtitles(job, c):
         job.gen_percent = None
 
 
+def use_sidecar(job, c, src):
+    """Line up a subtitle file with the movie's sound. Returns '' or the reason it failed."""
+    job.stage = "Reading " + os.path.basename(src)
+
+    def progress(step, text):
+        checkpoint(job)
+        job.stage = text
+    path = c.folder_srt_path(job.path)
+    try:
+        n, moved = c.prepare_sidecar(src, job.path, job.audio_track, path, progress)
+    except Cancelled:
+        raise
+    except subprocess.CalledProcessError as exc:
+        checkpoint(job)
+        return "ffmpeg couldn't read it: " + ((exc.stderr or "").strip()[-200:] or str(exc))
+    except Exception as exc:
+        checkpoint(job)
+        return str(exc)
+    checkpoint(job)
+    job.srt_path = path
+    job.track_desc += " and the subtitle file " + sidecar_label(job, src)
+    if moved:
+        job.sub_note = "%s was re-timed %+.1f seconds to fit this movie." % (os.path.basename(src), moved)
+    elif moved is None:
+        job.sub_note = ("Clean Cut couldn't confirm that %s fits this movie, so it was used as is. "
+                        "Check that the muted lines look right." % os.path.basename(src))
+    else:
+        job.sub_note = "%s fits this movie's timing." % os.path.basename(src)
+    return ""
+
+
 def choose_subtitles(job, c):
-    """Automatic: 1st English subtitles in the movie, 2nd made from the audio."""
+    """Automatic: 1st English subtitles in the movie, 2nd a subtitle file that goes with it,
+    3rd made from the audio."""
     mode = job.sub_track
     if mode == -1:
         return make_subtitles(job, c)
     if mode >= 0:
         return
+    if mode <= -10:
+        why = use_sidecar(job, c, job.sidecars[-10 - mode])
+        if why:
+            raise UserError("Couldn't use that subtitle file.", why)
+        return
     if job.english_track is not None:
         job.sub_track = job.english_track
         job.track_desc += " and the movie's own English subtitles"
         return
+    reasons = []
+    for src in job.sidecars:
+        why = use_sidecar(job, c, src)
+        if not why:
+            return
+        reasons.append("%s: %s" % (os.path.basename(src), why))
     if not c.find_whisper():
         raise UserError("No subtitles to work from.",
-                        "This movie has no English subtitles that can be read as text, and making "
-                        "them from the audio needs whisper.cpp. Open Terminal and run:  brew install whisper-cpp")
+                        "\n".join(["Built in: none in English that can be read as text."]
+                                   + (reasons or ["Subtitle file: none found. Put one next to the movie named like it, "
+                                                  "for example %s.srt" % os.path.splitext(job.name)[0]])
+                                   + ["From the audio: needs whisper.cpp. Open Terminal and run:  brew install whisper-cpp"]))
     job.generate = True
     job.track_desc += " and subtitles made from the audio"
+    if reasons:
+        job.sub_note = "The subtitle file couldn't be used (" + "; ".join(reasons) + "), so subtitles are being made from the audio."
     make_subtitles(job, c)
 
 
@@ -347,8 +442,7 @@ def scan(job):
     """Get the subtitles and find every swear word in them."""
     c = core()
     choose_subtitles(job, c)
-    if job.cancel_requested:
-        return
+    checkpoint(job)
     job.stage = "Reading the subtitles"
     job.percent = 2.0
     with tempfile.TemporaryDirectory() as tmp:
@@ -358,36 +452,72 @@ def scan(job):
                 c.extract_srt(job.path, job.sub_track, srt)
             cues = c.parse_srt(srt)
         except subprocess.CalledProcessError as exc:
+            checkpoint(job)
             raise UserError("I couldn't read that subtitle track.",
                             "Remove this movie, add it again, and try a different subtitle track.\n\n"
                             + (exc.stderr or str(exc)))
         except Exception as exc:
+            checkpoint(job)
             raise UserError("I couldn't read that subtitle track.",
                             "%s: %s" % (type(exc).__name__, exc))
+    checkpoint(job)
     if not cues:
-        raise UserError("That subtitle track has no readable lines.",
-                        "Remove this movie, add it again, and try a different subtitle track.")
+        raise UserError("Those subtitles have no readable lines.",
+                        "Remove this movie, add it again, and try different subtitles.")
 
     job.stage = "Finding swear words"
     job.percent = 4.0
     job.settings = c.load_settings()
-    pattern = c.build_pattern(settings=job.settings)
-    hits = c.find_hits(cues, pattern, LEAD_PAD, TAIL_PAD, whole_line=job.settings["whole_line"],
-                       line_pad=job.settings["line_pad"])
-    job.stage = "Scan complete; preparing export"
-    job.percent = 5.0
+    job.cue_list = cues
     job.cues = len(cues)
+    pattern = c.build_pattern(settings=job.settings)
+    job.religious = c.religious_lines(cues, pattern)
+    for r in job.religious:
+        r["text"] = cues[r["i"]][2]
+    job.keep = []
+    work_out_mutes(job, c, pattern)
+    try:
+        job.duration = c.media_duration(job.path) or (cues[-1][1] if cues else 0.0)
+    except Exception:
+        checkpoint(job)
+        job.duration = cues[-1][1] if cues else 0.0
+    checkpoint(job)
+
+
+def work_out_mutes(job, c, pattern=None):
+    """What gets muted, given the lines the person chose to keep."""
+    pattern = pattern or c.build_pattern(settings=job.settings)
+    cues = job.cue_list
+    keep = c.kept_lines(cues, job.keep)
+    hits = c.find_hits(cues, pattern, LEAD_PAD, TAIL_PAD, whole_line=job.settings["whole_line"],
+                       line_pad=job.settings["line_pad"], keep=keep)
     # Show the actual word in the interface; never replace it with asterisks.
     job.hits = [[round(start, 2), token] for start, _, token in hits]
     merged = c.merge([(start, end) for start, end, _ in hits])
     job.silenced = sum(end - start for start, end in merged)
     job.mutes = [[round(a, 2), round(b, 2)] for a, b in merged]
-    job.lines = [[round(a, 2), c.censor(text, pattern)] for a, b, text in cues
-                 if pattern.search(text)]
-    try:
-        job.duration = c.media_duration(job.path) or (cues[-1][1] if cues else 0.0)
-    except Exception:
-        job.duration = cues[-1][1] if cues else 0.0
+    job.lines = [[round(a, 2), c.censor(text, pattern, i in keep)] for i, (a, b, text) in enumerate(cues)
+                 if pattern.search(text, i in keep)]
+
+
+def review_job(job, keep_ids):
+    """The person decided which God / Jesus / Christ lines to keep: export the movie."""
+    with LOCK:
+        if job is None or job.status != "review":
+            return "That movie isn't waiting for this choice."
+        ids = set()
+        for x in keep_ids or []:
+            try:
+                ids.add(int(x))
+            except (TypeError, ValueError):
+                pass
+        job.keep = [[r["i"], r["text"]] for r in job.religious if r["i"] in ids]
+        work_out_mutes(job, core())
+        job.export_next = True
+        job.status = "queued"
+        job.stage = "Waiting to save"
+    WAKE.set()
+    return ""
 
 
 def disk_check(job):
@@ -425,7 +555,12 @@ def encode(job):
     # The movie uses the settings it was scanned with, even if they're changed meanwhile.
     snap = os.path.join(APP_DIR, "job-%s-settings.json" % job.id)
     c.save_settings(job.settings, snap)
+    keep_file = os.path.join(APP_DIR, "job-%s-keep.json" % job.id)
+    with open(keep_file, "w", encoding="utf-8") as f:
+        json.dump(job.keep, f)
+    checkpoint(job)
     cmd = [sys.executable, CORE_PATH, job.path, "-o", out, "--settings", snap,
+           "--keep-religious", keep_file,
            "--audio-track", str(job.audio_track),
            "--lead-pad", str(LEAD_PAD), "--tail-pad", str(TAIL_PAD)]
     cmd += ["--srt", job.srt_path] if job.srt_path else ["--subtitle-track", str(job.sub_track)]
@@ -471,10 +606,11 @@ def encode(job):
                 tail = tail[-14:]
     rc = proc.wait()
     job.proc = None
-    try:
-        os.remove(snap)
-    except OSError:
-        pass
+    for f in (snap, keep_file):
+        try:
+            os.remove(f)
+        except OSError:
+            pass
     if job.cancel_requested:
         try:
             if os.path.exists(out):
@@ -506,20 +642,32 @@ def stop_process(proc):
 
 
 def run_job(job):
-    job.started_at = time.time()
-    job.status = "scanning"
-    job.stage = "Starting movie inspection"
+    job.started_at = job.started_at or time.time()
+    exporting = job.export_next
+    job.export_next = False
+    job.status = "encoding" if exporting else "scanning"
+    job.stage = "Starting the export" if exporting else "Starting movie inspection"
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         return fail(job, "ffmpeg isn't installed yet.",
                     "Open Terminal and run:  brew install ffmpeg")
     if not os.path.isfile(CORE_PATH):
         return fail(job, "mute_profanity_v3_fixed.py is missing from the app.",
                     "Rebuild the app by double-clicking Build Clean Cut.command.")
+
+    def watch(proc):   # every program the scan starts can be stopped by Cancel
+        job.proc = proc
+        if proc is not None and job.cancel_requested:
+            stop_process(proc)
+    c = core()
+    c.watch_processes(watch)
     try:
-        scan(job)
-        if job.cancel_requested:
-            job.status = "cancelled"
-            return
+        if not exporting:
+            scan(job)
+            checkpoint(job)
+            if job.religious and not job.opts.get("preview"):
+                job.status = "review"
+                job.stage = "Choose which God, Jesus and Christ lines to keep"
+                return
         if not job.hits:
             job.nothing = True
             job.status = "done"
@@ -529,11 +677,24 @@ def run_job(job):
             job.status = "done"
             return
         disk_check(job)
+        checkpoint(job)
         encode(job)
+    except Cancelled:
+        job.status = "cancelled"
+        job.eta = None
     except UserError as e:
-        fail(job, e.message, e.detail)
+        if job.cancel_requested:
+            job.status = "cancelled"
+        else:
+            fail(job, e.message, e.detail)
     except Exception as e:
-        fail(job, "Something unexpected happened.", "%s: %s" % (type(e).__name__, e))
+        if job.cancel_requested:
+            job.status = "cancelled"
+        else:
+            fail(job, "Something unexpected happened.", "%s: %s" % (type(e).__name__, e))
+    finally:
+        c.watch_processes(None)
+        job.proc = None
 
 
 def worker():
@@ -541,7 +702,7 @@ def worker():
         job = None
         with LOCK:
             for j in JOBS:
-                if j.status == "queued":
+                if j.status == "queued" and not j.cancel_requested:
                     job = j
                     break
         if job is None:
@@ -605,6 +766,25 @@ def find_file(name, size):
     if not found:
         return None
     return max(found, key=lambda p: os.path.getmtime(p))
+
+
+def choose_sub_file(folder):
+    lines = [
+        'tell current application to activate',
+        'set f to choose file with prompt "Choose the subtitle file (.srt, .vtt, .ass)" '
+        'default location (POSIX file "%s")' % folder.replace('"', ''),
+        'return POSIX path of f',
+    ]
+    args = ["osascript"]
+    for ln in lines:
+        args += ["-e", ln]
+    try:
+        r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           universal_newlines=True)
+    except Exception:
+        return ""
+    path = r.stdout.strip() if r.returncode == 0 else ""
+    return path if path.lower().endswith((".srt", ".vtt", ".ass", ".ssa")) and os.path.isfile(path) else ""
 
 
 def choose_files():
@@ -736,20 +916,33 @@ class Handler(BaseHTTPRequestHandler):
                 "settings": c.load_settings(),
                 "defaults": c.clean_settings({}),
                 "words": [{"id": r, "word": w, "note": n} for r, w, n in c.WORD_LABELS],
-                "religious": [{"id": i, "group": g, "label": l, "example": e}
-                              for i, g, l, e, _ in c.RELIGIOUS_PHRASES],
             })
+        if path == "/api/review":
+            err = review_job(find_job(body.get("id")), body.get("keep"))
+            return self._json({"ok": not err, "error": err})
+        if path == "/api/subfile":
+            job = find_job(body.get("id"))
+            if job is None or job.status != "choose":
+                return self._json({"ok": False, "error": "That movie isn't waiting for a choice."})
+            picked = choose_sub_file(os.path.dirname(job.path))
+            if not picked:
+                return self._json({"ok": False})
+            return self._json({"ok": True, "option": add_sub_file(job, picked)})
         if path == "/api/start":
             err = start_job(find_job(body.get("id")), body.get("audio"), body.get("sub"))
             return self._json({"ok": not err, "error": err})
         if path == "/api/cancel":
             job = find_job(body.get("id"))
             if job:
-                job.cancel_requested = True
-                if job.status in ("probing", "queued", "choose"):
-                    job.status = "cancelled"
-                elif job.proc is not None:
-                    stop_process(job.proc)
+                with LOCK:
+                    job.cancel_requested = True
+                    if job.status in ("probing", "queued", "choose", "review"):
+                        job.status = "cancelled"
+                    elif job.status in ("scanning", "encoding"):
+                        job.stage = "Stopping"
+                    proc = job.proc
+                if proc is not None:
+                    stop_process(proc)
             return self._json({"ok": True})
         if path in ("/api/reveal", "/api/play"):
             job = find_job(body.get("id"))
@@ -967,6 +1160,21 @@ select{appearance:none;width:100%;background:var(--screen) url("data:image/svg+x
 .acts{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
 .acts:empty{display:none}
 .foot{margin-top:44px;color:var(--dim);font-size:13px}
+/* ---- God / Jesus / Christ review ---- */
+.review{margin-top:16px;border:1px solid var(--rule);border-radius:14px;padding:16px 18px;background:var(--screen)}
+.rv-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.rv-head b{font-family:var(--display);font-size:20px;font-weight:700}
+.rv-note{color:var(--dim);font-size:13.5px;margin:4px 0 10px}
+.rv-list{list-style:none;margin:0;padding:0;max-height:420px;overflow:auto}
+.rv-list li{display:grid;grid-template-columns:58px 1fr auto;gap:12px;align-items:center;padding:10px 4px;border-top:1px solid var(--rule)}
+.rv-list li:first-child{border-top:0}
+.rv-list time{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
+.rv-line{font-weight:600}
+.rv-line mark{background:none;color:var(--caption);border-bottom:2px solid var(--caption)}
+.rv-line mark.swear{color:var(--bad);border-color:var(--bad)}
+.rv-list li.kept .rv-line mark.holy{color:var(--cut);border-color:var(--cut)}
+.rv-list small{display:block;color:var(--dim);font-size:12px;margin-top:3px}
+
 /* ---- settings ---- */
 .top .gear{margin-left:auto;display:inline-flex;align-items:center;gap:8px;padding:9px 16px}
 .gear svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
@@ -1035,12 +1243,6 @@ body.in-settings #drop, body.in-settings #listHead, body.in-settings #jobs, body
         <div><b>Leave &ldquo;Dick&rdquo; alone when it&rsquo;s a name</b><small>With a capital D, like Dick Van Dyke or Moby Dick. Lower-case &ldquo;dick&rdquo; follows the setting above.</small></div>
         <label class="switch"><input type="checkbox" id="dickName"><span></span></label>
       </div>
-    </div>
-
-    <div class="card">
-      <div class="card-head"><h3>God, Jesus and Christ</h3><div class="bulk"><button class="link" data-bulk="religious:mute">Mute all</button><button class="link" data-bulk="religious:keep">Keep all</button></div></div>
-      <p class="card-note">Every phrase starts out muted. Switch the ones you want to hear to <b>Keep</b>. When a line fits more than one phrase, the longer phrase decides.</p>
-      <div id="relRows"></div>
     </div>
 
     <div class="card">
@@ -1118,7 +1320,7 @@ function toast(msg, bad){
 }
 
 var nodes = {};
-var STATE = {probing:"Reading tracks", choose:"Pick tracks", queued:"Waiting", scanning:"Reading subtitles",
+var STATE = {probing:"Reading tracks", choose:"Pick tracks", review:"Your call", queued:"Waiting", scanning:"Reading subtitles",
   encoding:"Cleaning", done:"Done", failed:"Couldn’t clean", cancelled:"Stopped"};
 
 function create(j){
@@ -1128,6 +1330,7 @@ function create(j){
     '<div class="job-top"><h3 class="title"></h3><span class="state"></span></div>' +
     '<p class="note"></p>' +
     '<div class="pick" hidden></div>' +
+    '<div class="review" hidden></div>' +
     '<div class="reel" hidden><div class="fill"></div><div class="marks"></div><div class="playhead" hidden></div></div>' +
     '<div class="scale" hidden><span class="s0">0:00</span><span class="s1"></span><span class="s2"></span></div>' +
     '<p class="note done-note" hidden></p>' +
@@ -1135,7 +1338,7 @@ function create(j){
     '<details class="tech" hidden><summary>Technical details</summary><pre></pre></details>' +
     '<div class="acts"></div>';
   var q = function(s){ return root.querySelector(s); };
-  return {root:root, title:q(".title"), state:q(".state"), note:q(".note"), pick:q(".pick"),
+  return {root:root, title:q(".title"), state:q(".state"), note:q(".note"), pick:q(".pick"), review:q(".review"), reviewBuilt:false,
     reel:q(".reel"), fill:q(".fill"), marks:q(".marks"), playhead:q(".playhead"),
     scale:q(".scale"), s1:q(".s1"), s2:q(".s2"), doneNote:q(".done-note"),
     linesBox:q(".lines-box"), linesSum:q(".lines-box summary"), lines:q(".lines"),
@@ -1147,6 +1350,8 @@ function setActions(n, j){
   var html = "";
   if(j.status === "choose"){
     html = '<button class="btn blue" data-act="start">Clean this movie</button><button class="btn quiet" data-act="cancel">Cancel</button>';
+  }else if(j.status === "review"){
+    html = '<button class="btn blue" data-act="review">Save the clean copy</button><button class="btn quiet" data-act="cancel">Cancel</button>';
   }else if(["probing","queued","scanning","encoding"].indexOf(j.status) !== -1){
     html = '<button class="btn quiet" data-act="cancel">Cancel</button>';
   }else if(j.status === "done" && !j.preview && !j.nothing){
@@ -1185,12 +1390,30 @@ function buildPicker(n, j){
     if(v === "-2"){
       t = (j.sub_note ? j.sub_note + " " : "") + "Clean Cut will use " + j.fallback + ".";
       if(j.fallback.indexOf("audio") !== -1) t += " " + gen;
+    }else if(Number(v) <= -10){
+      t = "Clean Cut checks the file against the movie's sound and lines it up if the timing is off.";
     }else if(v === "-1"){
       t = "Clean Cut will listen to the movie and write its own subtitles. " + gen;
     }
     hint.hidden = !t; hint.textContent = t;
   }
-  sel.addEventListener("change", showHint); showHint();
+  var lastSub = sel.value;
+  sel.addEventListener("change", function(){
+    if(sel.value !== "-3"){ lastSub = sel.value; showHint(); return; }
+    hint.hidden = false; hint.textContent = "Pick the subtitle file in the window that opened.";
+    api("/api/subfile", {id:j.id}).then(function(r){
+      if(r.ok && r.option){
+        var op = sel.querySelector('option[value="' + r.option.i + '"]');
+        if(!op){
+          op = document.createElement("option"); op.value = r.option.i; op.textContent = r.option.label;
+          sel.insertBefore(op, sel.querySelector('option[value="-3"]'));
+        }
+        sel.value = String(r.option.i);
+      }else sel.value = lastSub;
+      lastSub = sel.value; showHint();
+    }).catch(function(){ sel.value = lastSub; showHint(); });
+  });
+  showHint();
 }
 
 function drawMarks(n, j){
@@ -1208,10 +1431,55 @@ function drawMarks(n, j){
   });
 }
 
+function buildReview(n, j){
+  var items = j.religious || [];
+  n.review.innerHTML =
+    '<div class="rv-head"><b>' + plural(items.length, "line has", "lines have") + ' God, Jesus or Christ</b>' +
+    '<span class="bulk"><button class="link" data-all="mute">Mute all</button><button class="link" data-all="keep">Keep all</button></span></div>' +
+    '<p class="rv-note">All are set to Mute. Switch any you want to hear to Keep.</p><ul class="rv-list"></ul>';
+  var list = n.review.querySelector(".rv-list");
+  items.forEach(function(r){
+    var li = document.createElement("li");
+    var t = document.createElement("time"); t.textContent = clock(r.start);
+    var mid = document.createElement("div"), line = document.createElement("span"); line.className = "rv-line";
+    r.parts.forEach(function(p){
+      if(!p[1]){ line.appendChild(document.createTextNode(p[0])); return; }
+      var m = document.createElement("mark"); m.className = p[1]; m.textContent = p[0]; line.appendChild(m);
+    });
+    mid.appendChild(line);
+    if(r.also.length && j.whole_line){
+      var sm = document.createElement("small");
+      sm.textContent = "This line stays silent anyway because it also has: " + r.also.join(", ") + ". Keep only shows the word in the subtitles.";
+      mid.appendChild(sm);
+    }
+    var seg = document.createElement("div"); seg.className = "seg"; seg.dataset.i = r.i; seg.dataset.keep = "false";
+    seg.setAttribute("role", "group"); seg.setAttribute("aria-label", "Line at " + clock(r.start));
+    [["mute","Mute"],["keep","Keep"]].forEach(function(c){
+      var b = document.createElement("button"); b.type = "button"; b.textContent = c[1]; b.dataset.v = c[0];
+      if(c[0] === "mute") b.className = "mute";
+      b.addEventListener("click", function(){ setKeep(seg, c[0] === "keep"); });
+      seg.appendChild(b);
+    });
+    setKeep(seg, false);
+    li.appendChild(t); li.appendChild(mid); li.appendChild(seg); list.appendChild(li);
+  });
+  [].forEach.call(n.review.querySelectorAll("[data-all]"), function(b){
+    b.addEventListener("click", function(){
+      [].forEach.call(list.querySelectorAll(".seg"), function(seg){ setKeep(seg, b.dataset.all === "keep"); });
+    });
+  });
+}
+function setKeep(seg, keep){
+  seg.dataset.keep = keep ? "true" : "false";
+  [].forEach.call(seg.children, function(b){ b.setAttribute("aria-pressed", (b.dataset.v === "keep") === keep ? "true" : "false"); });
+  var li = seg.closest("li"); if(li) li.classList.toggle("kept", keep);
+}
+
 function drawLines(n, j){
   var lines = j.lines || [];
-  if(lines.length === n.lastLines) return;
-  n.lastLines = lines.length;
+  var key = lines.length + ":" + (j.kept || []).join(",");
+  if(key === n.lastLines) return;
+  n.lastLines = key;
   n.linesSum.textContent = "See the " + plural(lines.length, "muted line", "muted lines");
   n.lines.innerHTML = "";
   lines.forEach(function(l){
@@ -1232,6 +1500,8 @@ function update(n, j){
 
   if(st === "choose"){ if(!n.pickBuilt){ buildPicker(n, j); n.pickBuilt = true; } n.pick.hidden = false; }
   else n.pick.hidden = true;
+  if(st === "review"){ if(!n.reviewBuilt){ buildReview(n, j); n.reviewBuilt = true; } n.review.hidden = false; }
+  else n.review.hidden = true;
 
   var label = STATE[st] || st;
   if(st === "encoding") label = Math.floor(j.percent) + "%" + (j.eta != null ? ", " + eta(j.eta) : "");
@@ -1244,6 +1514,7 @@ function update(n, j){
   if(st === "probing") note = "Reading the movie’s audio and subtitle tracks.";
   else if(st === "choose") note = "Clean Cut reads the subtitles to find swear words, then mutes them in the audio.";
   else if(st === "queued") note = "Starts when the movie ahead of it finishes.";
+  else if(st === "review") note = (j.sub_note ? j.sub_note + " " : "") + "Scan finished. Before saving, choose which lines with God, Jesus or Christ to keep.";
   else if(st === "scanning") note = j.stage || "Reading the subtitles.";
   else if(st === "failed"){
     var parts = (j.detail || "").split("\n\n"), first = parts[0] || "";
@@ -1331,11 +1602,6 @@ function buildSettings(data){
   SET = data.settings; SETDEF = data.defaults;
   var w = $("#wordRows"); w.innerHTML = "";
   data.words.forEach(function(x){ w.appendChild(segRow(x.word, x.note, "", "words", x.id, [["mute","Mute"],["allow","Allow"]])); });
-  var r = $("#relRows"); r.innerHTML = ""; var group = "";
-  data.religious.forEach(function(x){
-    if(x.group !== group){ group = x.group; var h = document.createElement("p"); h.className = "group-name"; h.textContent = group; r.appendChild(h); }
-    r.appendChild(segRow(x.label, "", x.example, "religious", x.id, [["mute","Mute"],["keep","Keep"]]));
-  });
   setBuilt = true; paintAll();
 }
 function openSettings(){
@@ -1391,7 +1657,16 @@ $("#jobs").addEventListener("click", function(e){
     }).catch(function(){ b.disabled = false; toast("Couldn’t reach Clean Cut. Try again.", true); });
     return;
   }
-  api("/api/" + act, {id:id});
+  if(act === "review"){
+    var keep = [].map.call(card.querySelectorAll('.review .seg[data-keep="true"]'), function(x){ return Number(x.dataset.i); });
+    b.disabled = true;
+    api("/api/review", {id:id, keep:keep}).then(function(r){
+      if(!r.ok){ b.disabled = false; toast(r.error || "Couldn’t continue. Try again.", true); }
+    }).catch(function(){ b.disabled = false; toast("Couldn’t reach Clean Cut. Try again.", true); });
+    return;
+  }
+  if(act === "cancel"){ b.disabled = true; b.textContent = "Stopping…"; }
+  api("/api/" + act, {id:id}).catch(function(){ b.disabled = false; toast("Couldn’t reach Clean Cut. Try again.", true); });
 });
 $("#clear").addEventListener("click", function(){ api("/api/clear", {}); });
 

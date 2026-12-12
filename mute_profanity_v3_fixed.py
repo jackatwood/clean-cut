@@ -4,7 +4,9 @@ Clean Cut - mute swear words in a movie using its subtitles.
 
 Where the subtitles come from, in order:
   1. English text subtitles built into the movie.
-  2. Subtitles made from the audio on this Mac with whisper.cpp.
+  2. A subtitle file that goes with the movie (Movie.srt, Movie.en.srt, Subs/English.srt ...),
+     checked against the movie's sound and lined up so the timing fits.
+  3. Subtitles made from the audio on this Mac with whisper.cpp.
 The cleaned copy is saved next to the original as "<Movie Name> (cleaned).mkv".
 It finds the swear words and silences every subtitle line that contains one. Which words
 are muted, and which uses of God, Jesus and Christ are kept, is set on the app's Settings
@@ -34,6 +36,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.request
 
 # Subtitle timing only says roughly WHEN a word is spoken, so mute a bit early and a bit late.
@@ -84,7 +87,7 @@ RULES = {
     "brit": r"\b(?:bollocks|bollocking|wank(?:er|ers|ing|ed)?|tosser|twats?|pricks?"
             r"|bugger(?:s|ed|ing)?)\b",
     "slurs": r"\bn+i+g{2,}(?:e+r+|a+h*)s?\b|\bf+a+g{2,}(?:o+t+|y)s?\b",
-    # God, Jesus and Christ: muted or kept phrase by phrase (see RELIGIOUS_PHRASES)
+    # God, Jesus and Christ: muted unless a line is kept after the scan (see religious_lines)
     "god": r"\bgod\b",
     "jesus": r"\b(?:jesus|jeezus|jeez)\b",
     "christ": r"\bchrist\b",
@@ -93,105 +96,83 @@ RULES = {
                 r"|a[*#@$%]{2}(?:hole)?)(?!\w)",
 }
 
-# Rules that are religious words. They're muted unless the phrase they're in is set to Keep
-# (see RELIGIOUS_PHRASES and the Settings page).
+# God, Jesus and Christ. They're muted unless you choose to keep a line after the scan
+# (the app lists every line they're in so you can decide).
 HOLY_RULES = ("god", "jesus", "christ")
-
-# Every way God, Jesus and Christ are commonly used. Each can be set to Keep or Mute in
-# Settings; all are set to Mute at first. When a word is inside more than one phrase, the
-# longest one decides. A word that isn't inside any of them follows "Any other use of ...".
-# \s+ means "one or more spaces"; [\s,]+ also allows a comma.
-_W = r"\s+"
-_C = r"[\s,]+"
-RELIGIOUS_PHRASES = [
-    # (id, group, what it covers, example, pattern)
-    ("god_bless", "God", "God bless", "God bless you", r"\bgod" + _W + r"bless(?:es|ed|ing)?\b"),
-    ("thank_god", "God", "Thank God", "Thank God you're safe", r"\bthank" + _W + r"god\b"),
-    ("pray_god", "God", "Pray to God", "I'll pray to God", r"\b(?:pray|prays|prayed|praying)" + _W + r"(?:to" + _W + r")?god\b"),
-    ("praise_god", "God", "Praise God", "Praise God", r"\bprais(?:e|es|ed|ing)" + _W + r"god\b"),
-    ("believe_god", "God", "Believe / trust / faith in God", "I believe in God", r"\b(?:trust|trusts|faith|believe|believes|believed|believing)" + _W + r"in" + _W + r"god\b"),
-    ("in_god_we_trust", "God", "In God we trust", "In God we trust", r"\bin" + _W + r"god" + _W + r"we" + _W + r"trust\b"),
-    ("god_is", "God", "God is / was / will / loves ...", "God is good", r"\bgod" + _W + r"(?:is|was|will|has|had|loves|loved|made|created|gave|gives|says|said|wants|sees|hears)\b"),
-    ("god_willing", "God", "God willing", "We'll be home, God willing", r"\bgod" + _W + r"willing\b"),
-    ("god_forbid", "God", "God forbid", "God forbid anything happens", r"\bgod" + _W + r"forbid\b"),
-    ("god_knows", "God", "God knows", "God knows I tried", r"\bgod" + _W + r"knows\b"),
-    ("god_help", "God", "God help us", "God help us all", r"\bgod" + _W + r"help" + _W + r"(?:us|me|you|him|her|them)\b"),
-    ("gods_love", "God", "God's love / grace / word ...", "God's grace", r"\bgod'?s" + _W + r"(?:love|grace|word|will|plan|mercy|name|house|children|people|gift|blessing|creation|kingdom)\b"),
-    ("son_of_god", "God", "Son of God / Word of God ...", "the Word of God", r"\b(?:word|son|house|love|grace|man|woman|people|kingdom|children|lamb|glory|will|presence|name)" + _W + r"of" + _W + r"god\b"),
-    ("the_god", "God", "a God / the God / our God ...", "our God is with us", r"\b(?:a|the|our|your|their|his|her|one|no|false|true|almighty)" + _W + r"god\b"),
-    ("god_of", "God", "God of ...", "the God of Abraham", r"\bgod" + _W + r"of\b"),
-    ("oh_my_god", "God", "Oh my God / My God", "Oh my God!", r"\b(?:oh" + _C + r")?my" + _C + r"god\b"),
-    ("for_gods_sake", "God", "For God's sake", "For God's sake, stop!", r"\bfor" + _W + r"god'?s" + _W + r"sake\b"),
-    ("good_god", "God", "Good God", "Good God, look at that", r"\bgood" + _W + r"god\b"),
-    ("god_almighty", "God", "God almighty", "God almighty!", r"\bgod" + _W + r"almighty\b"),
-    ("swear_to_god", "God", "I swear to God", "I swear to God", r"\bswear" + _W + r"to" + _W + r"god\b"),
-    ("dear_god", "God", "Dear God", "Dear God, no", r"\bdear" + _W + r"god\b"),
-    ("other_god", "God", "Any other use of God", "God! / God, no", None),
-    ("jesus_said", "Jesus", "Jesus said / loves / died ...", "Jesus loves you", r"\bjesus" + _W + r"(?:said|says|loves|loved|died|is|was|wept|saves|came|will)\b"),
-    ("jesus_name", "Jesus", "In Jesus' name", "In Jesus' name, amen", r"\bin" + _W + r"jesus'?s?" + _W + r"name\b"),
-    ("believe_jesus", "Jesus", "Believe / trust / faith in Jesus", "I trust in Jesus", r"\b(?:trust|faith|believe|believes|believed|believing)" + _W + r"in" + _W + r"jesus\b"),
-    ("lord_jesus", "Jesus", "Lord Jesus / praise Jesus / follow Jesus ...", "Praise Jesus", r"\b(?:lord|praise|follow|follows|know|knows|pray" + _W + r"to)" + _W + r"jesus\b"),
-    ("jesus_christ_is", "Jesus", "Jesus Christ is / our / died ...", "Jesus Christ is Lord", r"\bjesus" + _W + r"christ" + _W + r"(?:is|was|our|died|loves|has|will|the)\b"),
-    ("jesus_christ", "Jesus", "Jesus Christ (said on its own)", "Jesus Christ, what a mess", r"\bjesus" + _W + r"christ\b"),
-    ("jeez", "Jesus", "Jeez / Geez", "Jeez, that was close", r"\b(?:jeez|jeezus)\b"),
-    ("other_jesus", "Jesus", "Any other use of Jesus", "Jesus! / Jesus, look at this", None),
-    ("christ_is", "Christ", "Christ is / our / the Lord ...", "Christ is risen", r"\bchrist" + _W + r"(?:is|was|our|the" + _W + r"lord|died|jesus|child|has|will)\b"),
-    ("body_of_christ", "Christ", "The Christ / in Christ / body of Christ", "the body of Christ", r"\b(?:the|in|of|body" + _W + r"of)" + _W + r"christ\b"),
-    ("christs", "Christ", "Christ's", "Christ's love", r"\bchrist'?s\b"),
-    ("believe_christ", "Christ", "Believe / trust / faith in Christ", "faith in Christ", r"\b(?:trust|faith|believe|believes|believed|believing)" + _W + r"in" + _W + r"christ\b"),
-    ("christ_almighty", "Christ", "Christ almighty", "Christ almighty!", r"\bchrist" + _W + r"almighty\b"),
-    ("other_christ", "Christ", "Any other use of Christ", "Christ! / Oh Christ", None),
-]
-_PHRASE_RES = [(pid, re.compile(rx, re.IGNORECASE)) for pid, _, _, _, rx in RELIGIOUS_PHRASES if rx]
 _HOLY_RE = re.compile("|".join("(?:%s)" % RULES[n] for n in HOLY_RULES), re.IGNORECASE)
 _DICK_NAME_RE = re.compile(r"Dick")   # capital D, rest lower case: a name (Dick Van Dyke, Moby Dick)
 
 
-def _holy_word(word):
-    w = word.lower()
-    return "god" if w.startswith("god") else "christ" if w.startswith("christ") else "jesus"
+def is_holy(word):
+    return bool(_HOLY_RE.fullmatch(word))
 
 
 class ProfanityFilter:
     """Finds swear words in a line of text. Works like a regular expression (finditer,
-    search, sub). God, Jesus and Christ are muted or kept by phrase (religious: id -> "keep"
-    or "mute"), and "Dick" with a capital D is left alone as a name when dick_name is on."""
+    search, sub). keep_holy=True leaves God, Jesus and Christ alone in that line, and
+    "Dick" with a capital D is left alone as a name when dick_name is on."""
 
-    def __init__(self, pattern, check_holy, religious=None, dick_name=False):
+    def __init__(self, pattern, dick_name=False):
         self.pattern = pattern
-        self.check_holy = check_holy
-        self.religious = religious or {}
         self.dick_name = dick_name
 
-    def _kept(self, m, text, phrases):
+    def _kept(self, m, text, keep_holy):
         word = m.group(0)
         if self.dick_name and _DICK_NAME_RE.fullmatch(word) and not text.isupper():
             return True
-        if not self.check_holy or not _HOLY_RE.fullmatch(word):
-            return False
-        inside = [(b - a, pid) for pid, a, b in phrases if a <= m.start() and m.end() <= b]
-        pid = max(inside)[1] if inside else "other_" + _holy_word(word)
-        return self.religious.get(pid, "mute") == "keep"
+        return keep_holy and is_holy(word)
 
-    def finditer(self, text):
-        phrases = []
-        if self.check_holy:
-            for pid, rx in _PHRASE_RES:
-                phrases += [(pid,) + p.span() for p in rx.finditer(text)]
-        return [m for m in self.pattern.finditer(text) if not self._kept(m, text, phrases)]
+    def finditer(self, text, keep_holy=False):
+        return [m for m in self.pattern.finditer(text) if not self._kept(m, text, keep_holy)]
 
-    def search(self, text):
-        found = self.finditer(text)
+    def search(self, text, keep_holy=False):
+        found = self.finditer(text, keep_holy)
         return found[0] if found else None
 
-    def sub(self, repl, text):
+    def sub(self, repl, text, keep_holy=False):
         out, last = [], 0
-        for m in self.finditer(text):
+        for m in self.finditer(text, keep_holy):
             out.append(text[last:m.start()])
             out.append(repl)
             last = m.end()
         out.append(text[last:])
         return "".join(out)
+
+
+def religious_lines(cues, pattern):
+    """Every subtitle line with God, Jesus or Christ in it, for the person to keep or mute.
+    Each: {"i": line number, "start": seconds, "parts": [[text, kind]...], "also": [other
+    swear words in the line]}. kind is "holy", "swear" or "" for plain text."""
+    out = []
+    for i, (start, end, text) in enumerate(cues):
+        found = pattern.finditer(text)
+        if not any(is_holy(m.group(0)) for m in found):
+            continue
+        parts, last = [], 0
+        for m in found:
+            if m.start() > last:
+                parts.append([text[last:m.start()], ""])
+            parts.append([m.group(0), "holy" if is_holy(m.group(0)) else "swear"])
+            last = m.end()
+        if last < len(text):
+            parts.append([text[last:], ""])
+        out.append({"i": i, "start": round(start, 2), "parts": parts,
+                    "also": [m.group(0) for m in found if not is_holy(m.group(0))]})
+    return out
+
+
+def kept_lines(cues, keep):
+    """keep: [[line number, line text], ...] chosen in the app. Returns the line numbers whose
+    text still matches (so a list made for other subtitles can't keep the wrong lines)."""
+    good = set()
+    for item in keep or []:
+        try:
+            i, text = int(item[0]), str(item[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if 0 <= i < len(cues) and cues[i][2] == text:
+            good.add(i)
+    return good
 
 
 TIME_RE = re.compile(
@@ -203,8 +184,30 @@ def say(msg):
     print(msg, flush=True)
 
 
+_WATCH = threading.local()
+
+
+def watch_processes(callback):
+    """callback(process) is told about every program this thread starts (and callback(None)
+    when it ends), so the app can stop it the moment Cancel is pressed."""
+    _WATCH.callback = callback
+
+
 def run(cmd, **kw):
-    return subprocess.run(cmd, check=True, capture_output=True, text=True, **kw)
+    callback = getattr(_WATCH, "callback", None)
+    if callback is None:
+        return subprocess.run(cmd, check=True, capture_output=True, text=True, errors="replace", **kw)
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, errors="replace",
+                            start_new_session=True, **kw)
+    callback(proc)
+    try:
+        out, err = proc.communicate()
+    finally:
+        callback(None)
+    if proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, cmd, out, err)
+    return subprocess.CompletedProcess(cmd, 0, out, err)
 
 
 def to_seconds(h, m, s, ms):
@@ -477,6 +480,217 @@ def generate_srt(video, audio_index, dest, progress=None, on_proc=None):
 
 
 # --------------------------------------------------------------------------
+# Subtitle files next to the movie (second choice)
+# See find_sidecar_subs for the names it looks for (.srt, .vtt, .ass and .ssa work). The file is checked against the movie's sound and lined
+# up if it's early, late, or made for a copy at a different frame rate.
+# --------------------------------------------------------------------------
+SIDECAR_EXTS = (".srt", ".vtt", ".ass", ".ssa")
+SIDECAR_TAGS = ("", ".en", ".eng", ".english")
+
+
+def folder_srt_path(video):
+    """Where the lined-up copy of a subtitle file from the movie's folder is kept."""
+    return generated_srt_path(video).replace(os.sep + "generated_subs" + os.sep,
+                                             os.sep + "folder_subs" + os.sep)
+
+
+def find_sidecar_subs(video):
+    """English subtitle files that belong to this movie, best first:
+    1. named like the movie: Movie.srt, Movie.en.srt, Movie.English.srt, Movie.eng.sdh.srt ...
+    2. starting with the movie's name: Movie.1080p.YIFY.srt ...
+    3. in a Subs or Subtitles folder next to it: Subs/English.srt, Subs/Movie/2_English.srt ...
+    4. the only subtitle file in a folder that holds only this one movie.
+    Forced (foreign-parts-only) and non-English files are skipped."""
+    folder = os.path.dirname(os.path.abspath(video))
+    stem = os.path.splitext(os.path.basename(video))[0].lower()
+    lang_ok = {"", "en", "eng", "english", "sdh", "hi", "cc", "full", "default"}
+    other_lang = re.compile(r"(?:^|[ ._\-\[\(])(?:fr|fre|fra|french|es|spa|spanish|de|ger|deu|german|it|ita|"
+                            r"italian|pt|por|portuguese|nl|dut|dutch|ru|rus|russian|ar|ara|arabic|zh|chi|"
+                            r"chinese|ja|jpn|japanese|ko|kor|korean|forced)(?:$|[ ._\-\]\)])", re.I)
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    subs = [n for n in names if n.lower().endswith(SIDECAR_EXTS) and not n.startswith(".")]
+    ranked = []
+    for n in subs:
+        low = os.path.splitext(n)[0].lower()
+        if low == stem:
+            ranked.append((0, n))
+        elif low.startswith(stem + "."):
+            tags = set(low[len(stem) + 1:].split("."))
+            if tags <= lang_ok:
+                ranked.append((1, n))
+            elif not other_lang.search(low[len(stem):]):
+                ranked.append((2, n))
+        elif low.startswith(stem) and not other_lang.search(low[len(stem):]):
+            ranked.append((2, n))
+    found = [os.path.join(folder, n) for _, n in sorted(ranked)]
+    # Subs / Subtitles folders (how many downloaded movies come)
+    for sub_dir in names:
+        path = os.path.join(folder, sub_dir)
+        if sub_dir.lower() not in ("subs", "sub", "subtitles", "subtitle") or not os.path.isdir(path):
+            continue
+        cands = []
+        for root, _, files in os.walk(path):
+            for n in files:
+                low = n.lower()
+                if low.endswith(SIDECAR_EXTS) and re.search(r"(?:^|[^a-z])(?:en|eng|english)(?:[^a-z]|$)", low) \
+                        and "forced" not in low:
+                    cands.append(os.path.join(root, n))
+        # the biggest English file is usually the full one (SDH, or the most complete)
+        found += sorted(cands, key=lambda p: -os.path.getsize(p))
+    if not found and len(subs) == 1:
+        videos = [n for n in names if n.lower().endswith((".mp4", ".mkv", ".m4v", ".mov", ".avi"))
+                  and ".clean" not in n.lower() and "(cleaned)" not in n.lower()]
+        if len(videos) == 1 and not other_lang.search(subs[0]):
+            found.append(os.path.join(folder, subs[0]))
+    return found
+
+
+def _read_text(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    for enc in ("utf-8-sig", "utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("latin-1")
+
+
+# ---- lining subtitles up with the movie's sound --------------------------
+SYNC_STEP = 0.1                     # seconds per frame
+SYNC_RANGE = 90.0                   # look this far either way for the right offset
+SYNC_RATES = (1.0, 25 / 23.976, 23.976 / 25, 24 / 23.976, 23.976 / 24, 25 / 24, 24 / 25)
+
+
+def speech_frames(video, audio_index):
+    """Bitmask (one bit per 0.1 s) of the moments the voice band is louder than usual."""
+    proc = run(
+        ["ffmpeg", "-v", "error", "-i", video, "-map", "0:a:%d" % audio_index, "-vn", "-ac", "1",
+         "-af", "aresample=16000,highpass=f=250,lowpass=f=3500,asetnsamples=n=1600:p=0,"
+         "astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-",
+         "-f", "null", "-"])
+    levels = []
+    for line in proc.stdout.splitlines():
+        if line.startswith("lavfi.astats.Overall.RMS_level="):
+            v = line.split("=", 1)[1]
+            levels.append(-120.0 if v in ("-inf", "inf", "nan") else float(v))
+    if not levels:
+        raise RuntimeError("Couldn't read the movie's sound.")
+    cut = sorted(levels)[int(len(levels) * 0.5)]
+    mask = 0
+    for i, v in enumerate(levels):
+        if v > cut:
+            mask |= 1 << i
+    return mask, len(levels)
+
+
+def _cue_mask(cues, rate, frames):
+    mask = 0
+    for a, b, text in cues:
+        if not _spoken(text).strip():
+            continue
+        i, j = int(a * rate / SYNC_STEP), int(b * rate / SYNC_STEP)
+        if j > i:
+            mask |= ((1 << (j - i)) - 1) << max(i, 0)
+    return mask & ((1 << frames) - 1) if frames else mask
+
+
+def _popcount(n):
+    return n.bit_count() if hasattr(n, "bit_count") else bin(n).count("1")
+
+
+def _best_shift(speech, cue_mask, frames, limit):
+    """Try every shift. Returns (best shift in frames, how far above normal it stands,
+    share of subtitle time that lands on speech at the best shift, the same share at the
+    best shift at least 3 seconds away from it)."""
+    full = (1 << frames) - 1
+    total = _popcount(cue_mask) or 1
+    scores = []
+    for s in range(-limit, limit + 1):
+        shifted = (cue_mask << s if s >= 0 else cue_mask >> -s) & full
+        scores.append((_popcount(shifted & speech), s))
+    vals = [v for v, _ in scores]
+    mean = sum(vals) / len(vals)
+    sd = (sum((v - mean) ** 2 for v in vals) / len(vals)) ** 0.5 or 1.0
+    best, shift = max(scores)
+    far = max([v for v, s in scores if abs(s - shift) * SYNC_STEP >= 3.0] or [0])
+    return shift, (best - mean) / sd, best / float(total), far / float(total)
+
+
+def _fits(z, share, far_share):
+    """Sure enough that the subtitles line up at this shift?"""
+    return z >= 6.0 or (z >= 4.0 and share >= 0.7 and share - far_share >= 0.15)
+
+
+def sync_cues(cues, speech, frames):
+    """Find the rate and offset that line the subtitles up with the speech.
+    Returns (rate, offset_seconds, confidence) or None if nothing fits well."""
+    limit = min(int(SYNC_RANGE / SYNC_STEP), max(10, frames // 2))
+    results = []
+    for rate in SYNC_RATES:
+        shift, z, share, far = _best_shift(speech, _cue_mask(cues, rate, frames), frames, limit)
+        results.append((z, share, far, rate, shift))
+    best = max(results)
+    plain = [r for r in results if r[3] == 1.0][0]
+    if plain[0] >= best[0] * 0.97 and _fits(*plain[:3]):
+        best = plain   # no speed change is far more common; prefer it when it fits as well
+    z, share, far, rate, shift = best
+    if not _fits(z, share, far):
+        return None
+    # The two halves of the movie must agree, or this is a different cut of the film.
+    half = frames // 2
+    lo = (1 << half) - 1
+    full = (1 << frames) - 1
+    first = [c for c in cues if c[1] * rate < half * SYNC_STEP]
+    second = [c for c in cues if c[0] * rate >= half * SYNC_STEP]
+    if len(first) > 20 and len(second) > 20:
+        m = _cue_mask(cues, rate, frames)
+        s1 = _best_shift(speech & lo, m & lo, frames, limit)[0]
+        s2 = _best_shift(speech & ~lo & full, m & ~lo & full, frames, limit)[0]
+        if abs(s1 - s2) * SYNC_STEP > 1.0:
+            return None
+    return rate, shift * SYNC_STEP, z
+
+
+def prepare_sidecar(src, video, audio_index, dest, progress=None):
+    """Copy a subtitle file from the movie's folder to dest as clean UTF-8 SRT, lined up with
+    the movie's sound when the check is sure. Returns (lines, seconds moved or None if the
+    timing couldn't be confirmed)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        srt = os.path.join(tmp, "in.srt")
+        text = _read_text(src)
+        if src.lower().endswith(".srt"):
+            with open(srt, "w", encoding="utf-8") as f:
+                f.write(text)
+        else:
+            utf8 = os.path.join(tmp, "in" + os.path.splitext(src)[1].lower())
+            with open(utf8, "w", encoding="utf-8") as f:
+                f.write(text)
+            run(["ffmpeg", "-y", "-v", "error", "-i", utf8, "-c:s", "srt", srt])
+        cues = parse_srt(srt)
+    if not cues:
+        raise RuntimeError("%s has no readable subtitle lines." % os.path.basename(src))
+    moved = None
+    if len(cues) >= 20:
+        if progress:
+            progress("listen", "Checking the subtitle file's timing against the movie")
+        speech, frames = speech_frames(video, audio_index)
+        fit = sync_cues(cues, speech, frames)
+        if fit:
+            rate, offset, _ = fit
+            moved = 0.0 if rate == 1.0 and abs(offset) < 0.15 else offset
+            if moved:
+                cues = [(a * rate + offset, b * rate + offset, t) for a, b, t in cues]
+                cues = [(max(0.0, a), b, t) for a, b, t in cues if b > 0]
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    write_srt(cues, dest)
+    return len(cues), moved
+
+
+# --------------------------------------------------------------------------
 # Naming the cleaned movie: "<Movie Name> (cleaned).mkv"
 # The name comes from the file name, checked against IMDb's title search so it's the
 # movie's official name ("the.prestige.2006.1080p.mp4" -> "The Prestige").
@@ -497,7 +711,6 @@ def guess_title(video):
 
 
 def official_title(video):
-    import difflib
     import urllib.parse
     title, year = guess_title(video)
     if not title:
@@ -505,7 +718,8 @@ def official_title(video):
     fallback = title if not title.islower() else title.title()
 
     def norm(t):
-        return re.sub(r"[^a-z0-9]+", " ", t.lower().replace("&", "and")).strip()
+        t = t.lower().replace("&", "and").replace("'", "").replace("\u2019", "")
+        return re.sub(r"[^a-z0-9]+", " ", t).strip()
     query = title + (" %d" % year if year else "")
     url = ("https://v3.sg.media-imdb.com/suggestion/x/%s.json"
            % urllib.parse.quote(query.lower().strip()))
@@ -524,8 +738,9 @@ def official_title(video):
         a, b = norm(name), norm(title)
         if not a:
             continue
-        close = difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
-        if close or re.sub(r"^the ", "", a) == re.sub(r"^the ", "", b):
+        # Same letters, ignoring capitals, spaces, punctuation and a leading "The"
+        # ("spiderman into the spider verse" = "Spider-Man: Into the Spider-Verse").
+        if re.sub(r"^the|\s", "", a) == re.sub(r"^the|\s", "", b):
             return name
     return fallback
 
@@ -539,7 +754,7 @@ def cleaned_output_path(video, title=None, ext="mkv"):
 
 def parse_srt(path):
     with open(path, encoding="utf-8-sig", errors="replace") as f:
-        blocks = re.split(r"\n\s*\n", f.read().replace("\r\n", "\n"))
+        blocks = re.split(r"\n\s*\n", f.read().replace("\r\n", "\n").replace("\r", "\n"))
     cues = []
     for block in blocks:
         lines = block.strip().split("\n")
@@ -564,7 +779,7 @@ def _whole_word(words):
 # Settings (the app's Settings page writes these; the command line reads them too)
 # --------------------------------------------------------------------------
 # What each word rule covers, for the Settings page. God, Jesus and Christ are set phrase
-# by phrase instead (RELIGIOUS_PHRASES).
+# line by line after each scan (religious_lines).
 WORD_LABELS = [
     ("fuck", "fuck", "and every form: motherfucker, fucking ..."),
     ("shit", "shit", "bullshit, shitty, dipshit ..."),
@@ -591,7 +806,6 @@ WORD_LABELS = [
 ]
 DEFAULT_SETTINGS = {
     "words": {rule: "mute" for rule, _, _ in WORD_LABELS},   # rule -> "mute" or "allow"
-    "religious": {pid: "mute" for pid, _, _, _, _ in RELIGIOUS_PHRASES},  # -> "mute"/"keep"
     "dick_name": True,          # leave "Dick" (capital D) alone: it's a name
     "extra_words": [],          # more words to mute
     "whole_line": True,         # mute the whole subtitle line (False: just the word)
@@ -610,7 +824,7 @@ def clean_settings(data):
     out = json.loads(json.dumps(DEFAULT_SETTINGS))
     if not isinstance(data, dict):
         return out
-    for key, choices in (("words", ("mute", "allow")), ("religious", ("mute", "keep"))):
+    for key, choices in (("words", ("mute", "allow")),):
         given = data.get(key)
         if isinstance(given, dict):
             for k, v in given.items():
@@ -669,14 +883,12 @@ def build_pattern(words=None, add=(), skip=(), settings=None):
     if not parts:
         sys.exit("The filter is empty: nothing to mute.")
     compiled = re.compile("|".join("(?:%s)" % p for p in parts), re.IGNORECASE)
-    check_holy = not words and any(n not in skip for n in HOLY_RULES)
-    return ProfanityFilter(compiled, check_holy, settings["religious"],
-                           settings["dick_name"] and "dick" not in skip)
+    return ProfanityFilter(compiled, settings["dick_name"] and "dick" not in skip)
 
 
-def censor(text, pattern):
+def censor(text, pattern, keep_holy=False):
     """Replace each swear word with asterisks, keeping the rest of the line."""
-    return pattern.sub("****", text)
+    return pattern.sub("****", text, keep_holy)
 
 
 # Things in a subtitle line that aren't spoken, so they shouldn't count toward timing.
@@ -688,7 +900,7 @@ def _spoken(text):
 
 
 def cue_hits(start, end, text, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD,
-             whole_line=WHOLE_LINE, line_pad=LINE_PAD):
+             whole_line=WHOLE_LINE, line_pad=LINE_PAD, keep_holy=False):
     """Return (mute_start, mute_end, word) for the swear words in one subtitle line.
 
     whole_line (the default): silence the entire time the line is on screen, plus LINE_PAD
@@ -696,10 +908,10 @@ def cue_hits(start, end, text, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD,
     spoken is estimated from where it sits in the line, then padded on both sides.
     """
     spoken = _spoken(text)
-    matches = list(pattern.finditer(spoken))
+    matches = list(pattern.finditer(spoken, keep_holy))
     if not matches:   # e.g. the swear word was inside (parentheses): fall back to the raw text
         spoken = re.sub(r"\s+", " ", text).strip()
-        matches = list(pattern.finditer(spoken))
+        matches = list(pattern.finditer(spoken, keep_holy))
     if not matches:
         return []
     if whole_line:
@@ -721,10 +933,12 @@ def cue_hits(start, end, text, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD,
 
 
 def find_hits(cues, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD, whole_line=WHOLE_LINE,
-              line_pad=LINE_PAD):
+              line_pad=LINE_PAD, keep=()):
+    """keep: line numbers where God, Jesus and Christ are kept (see kept_lines)."""
     hits = []
-    for start, end, text in cues:
-        hits += cue_hits(start, end, text, pattern, lead_pad, tail_pad, whole_line, line_pad)
+    for i, (start, end, text) in enumerate(cues):
+        hits += cue_hits(start, end, text, pattern, lead_pad, tail_pad, whole_line, line_pad,
+                         i in keep)
     return sorted(hits)
 
 
@@ -773,6 +987,10 @@ def main():
     ap.add_argument("--tail-pad", type=float, default=TAIL_PAD,
                     help="seconds to keep muting after each word's estimated time (default %.2f)" % TAIL_PAD)
     ap.add_argument("--srt", help="read swear words from this subtitle file instead of a built-in track")
+    ap.add_argument("--sub-file", metavar="FILE",
+                    help="use this subtitle file (.srt, .vtt, .ass), lined up with the movie's sound")
+    ap.add_argument("--keep-religious", metavar="FILE",
+                    help="JSON list of [line number, line text] where God/Jesus/Christ are kept")
     ap.add_argument("--settings", metavar="FILE",
                     help="settings file to use (default: the one the app's Settings page saves)")
     ap.add_argument("--generate-subs", action="store_true",
@@ -843,7 +1061,19 @@ def main():
             say("Downloading the speech model (one time only): %d%%" % pct)
         elif step == "transcribe":
             say("Making subtitles: %d%%" % pct)
+        elif step == "listen":
+            say(pct)
     show.last = -1
+
+    def from_folder(src):
+        path = folder_srt_path(args.input)
+        say("STAGE: Reading %s" % os.path.basename(src))
+        n, moved = prepare_sidecar(src, args.input, audio_index, path, show)
+        say("Using the subtitle file %s (%d lines; %s)." % (
+            os.path.basename(src), n, "timing confirmed" if moved == 0 else
+            "timing moved %+.1f s to fit this movie" % moved if moved else
+            "timing couldn't be checked, used as is"))
+        return path
 
     def make_from_audio():
         path = generated_srt_path(args.input)
@@ -856,6 +1086,11 @@ def main():
     sub_index = None
     if args.srt:
         pass
+    elif args.sub_file:
+        try:
+            args.srt = from_folder(args.sub_file)
+        except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+            sys.exit("Couldn't use %s: %s" % (args.sub_file, exc))
     elif args.generate_subs:
         try:
             args.srt = make_from_audio()
@@ -868,13 +1103,23 @@ def main():
         if not subs[sub_index]["usable"]:
             sys.exit("Subtitle track %d is picture-based and can't be read as text. Pick another." % sub_index)
     else:
-        # 1st: English text subtitles inside the movie. 2nd: make them from the audio.
+        # 1st: English text subtitles inside the movie. 2nd: a subtitle file next to the
+        # movie. 3rd: make them from the audio.
         tried = []
         if english is not None:
             sub_index = english
         else:
             tried.append("Built in: " + ("this movie has no subtitles built in." if not subs else
                          "no English text subtitles (picture subtitles can't be read as text)."))
+            for src in find_sidecar_subs(args.input):
+                try:
+                    args.srt = from_folder(src)
+                    break
+                except (RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+                    tried.append("%s: %s" % (os.path.basename(src), exc))
+            else:
+                tried.append("Subtitle file: none next to the movie (name it like the movie, e.g. %s.srt)."
+                             % os.path.splitext(os.path.basename(args.input))[0])
         if sub_index is None and not args.srt:
             if find_whisper():
                 try:
@@ -905,9 +1150,14 @@ def main():
             sys.exit("The subtitles have no readable lines.")
 
         say("STAGE: Finding swear words")
+        keep = set()
+        if args.keep_religious:
+            with open(args.keep_religious, encoding="utf-8") as f:
+                keep = kept_lines(full_cues, json.load(f))
+            say("Keeping God/Jesus/Christ in %d line(s), as chosen." % len(keep))
         hits = find_hits(full_cues, pattern, args.lead_pad, args.tail_pad,
                          whole_line=settings["whole_line"] and not args.word_only,
-                         line_pad=settings["line_pad"])
+                         line_pad=settings["line_pad"], keep=keep)
         say("%d subtitle lines scanned; %d mute event(s) prepared." % (len(full_cues), len(hits)))
         for start, end, token in hits:
             say("  %9.2f -> %9.2f  %s" % (start, end, token))
@@ -928,16 +1178,17 @@ def main():
 
         say("STAGE: Preparing subtitle tracks")
         full_srt = os.path.join(tmp, "full_movie_clean_subs.srt")
-        write_srt([(a, b, censor(text, pattern)) for a, b, text in full_cues], full_srt)
+        write_srt([(a, b, censor(text, pattern, i in keep)) for i, (a, b, text) in enumerate(full_cues)],
+                  full_srt)
 
         # Safety track: ONLY the lines that contain a swear word, with the word starred out
         # and the rest of the line intact.
         safety_cues = []
         seen = set()
-        for a, b, text in full_cues:
-            if not pattern.search(text):
+        for i, (a, b, text) in enumerate(full_cues):
+            if not pattern.search(text, i in keep):
                 continue
-            cue = (round(a, 2), round(b, 2), censor(text, pattern))
+            cue = (round(a, 2), round(b, 2), censor(text, pattern, i in keep))
             if cue not in seen:
                 seen.add(cue)
                 safety_cues.append((a, b, cue[2]))

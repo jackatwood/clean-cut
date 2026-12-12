@@ -41,7 +41,9 @@ CloseApplications=yes
 
 [Messages]
 WelcomeLabel1=Welcome to Clean Cut
-WelcomeLabel2=Clean Cut mutes the swearing in your movies and keeps everything else.%n%nIt runs on this PC. Nothing is uploaded, and your original movie is never changed.%n%nClick Next to install Clean Cut {#AppVersion}.
+WelcomeLabel2=Clean Cut mutes the swearing in your movies and keeps everything else.%n%nIt runs on this PC. Nothing is uploaded, and your original movie is never changed.
+SelectTasksDesc=Choose where Clean Cut shows up.
+SelectTasksLabel2=Pick the shortcuts you want, then click Next to install Clean Cut.
 FinishedHeadingLabel=Clean Cut is ready
 FinishedLabelNoIcons=Clean Cut is installed. Open it from the Start menu, then drop in a movie.
 FinishedLabel=Clean Cut is installed. Open it from the Start menu or the desktop, then drop in a movie.

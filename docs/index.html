@@ -234,13 +234,13 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
 
 <section class="band">
   <div class="wrap">
-    <h2>God, Jesus and Christ</h2>
-    <p class="intro">After the scan, Clean Cut lists every line with God, Jesus or Christ in it. They all start on Mute, and you switch the ones you want to hear to Keep before the clean copy is saved.</p>
+    <h2>God, Jesus, Christ and Lord</h2>
+    <p class="intro">After the scan, Clean Cut lists every line with God, Jesus, Christ or Lord in it. They all start on Mute, and you switch the ones you want to hear to Keep before the clean copy is saved.</p>
     <div class="gt">
       <div class="m"><h3>Mute (the starting choice)</h3><ul><li>Oh my God, look at that!</li><li>For God's sake, close the gate!</li><li>Jesus Christ, not again!</li><li>I swear to God</li></ul></div>
       <div><h3>Switch to Keep, for example</h3><ul><li>God bless you, son</li><li>Thank God you're here</li><li>I pray to God every night</li><li>Jesus loves you</li></ul></div>
     </div>
-    <p class="intro" style="margin-top:22px">Settings let you allow any swear word, add your own, mute just the word instead of the whole line, and save as MKV or MP4. &ldquo;Dick&rdquo; with a capital D is left alone as a name.</p>
+    <p class="intro" style="margin-top:22px">Settings let you allow any swear word (crap and jeez start allowed), mute sexual words and mild ones like &ldquo;frick&rdquo; and &ldquo;freaking&rdquo;, add your own, mute just the word instead of the whole line, and save as MKV or MP4. &ldquo;Dick&rdquo; with a capital D is left alone as a name.</p>
   </div>
 </section>
 
@@ -315,9 +315,10 @@ function choose(i){
   clearInterval(timer);
   var m = MOVIES[i];
   [].forEach.call(document.querySelectorAll(".movie-btn"), function(b){ b.setAttribute("aria-pressed", b.getAttribute("data-m") == i ? "true" : "false"); });
-  var opts = ["Automatic (best available)"].concat(m.subs, ["Make subtitles from the audio"]).map(function(s, k){
+  var list = (m.gen ? [] : ["Automatic (best available)"]).concat(m.subs, ["Make subtitles from the audio"]);
+  var opts = list.map(function(s, k){
     var disabled = /can't be read/.test(s) ? " disabled" : "";
-    return "<option" + disabled + (k === 0 ? " selected" : "") + ">" + esc(s) + "</option>";
+    return "<option" + disabled + (k === (m.gen ? list.length - 1 : 0) ? " selected" : "") + ">" + esc(s) + "</option>";
   }).join("");
   job.innerHTML =
     '<div class="job-top"><h3 class="title">' + esc(m.name) + '</h3><span class="state">Pick tracks</span></div>' +

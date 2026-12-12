@@ -9,8 +9,9 @@ Where the subtitles come from, in order:
   3. Subtitles made from the audio on this Mac with whisper.cpp.
 The cleaned copy is saved next to the original as "<Movie Name> (cleaned).mkv".
 It finds the swear words and silences every subtitle line that contains one. Which words
-are muted, and which uses of God, Jesus and Christ are kept, is set on the app's Settings
-page (saved in settings.json in Clean Cut's folder; see DEFAULT_SETTINGS).
+are muted is set on the app's Settings page (saved in settings.json in Clean Cut's folder;
+see DEFAULT_SETTINGS). Lines with God, Jesus, Christ or Lord are listed after the scan to
+keep or mute (--keep-religious).
 Requires ffmpeg and ffprobe.
 
 Usage:
@@ -87,18 +88,29 @@ RULES = {
     "brit": r"\b(?:bollocks|bollocking|wank(?:er|ers|ing|ed)?|tosser|twats?|pricks?"
             r"|bugger(?:s|ed|ing)?)\b",
     "slurs": r"\bn+i+g{2,}(?:e+r+|a+h*)s?\b|\bf+a+g{2,}(?:o+t+|y)s?\b",
-    # God, Jesus and Christ: muted unless a line is kept after the scan (see religious_lines)
+    # sexual words
+    "sexual": r"\b(?:sex(?:y|ier|iest|ual|ually|uality|es|ed|ting)?|horny|horniest"
+              r"|porn(?:o|s|ography|ographic)?|orgasms?|orgasmic|boob(?:s|ies)|tits|titty|titties"
+              r"|penis(?:es)?|vaginas?|vaginal|blow ?jobs?|hand ?jobs?|erections?"
+              r"|masturbat\w*)\b",
+    # mild stand-ins: frick, frigging, freaking, effing
+    "mild": r"\b(?:fri+ck(?:s|ed|ing|in|in'|en)?|fri+g(?:s|ged|ging|gin|gin')?"
+            r"|frea+k(?:ing|in|in')|eff(?:ing|in|in')?)\b",
+    # Jeez and Geez (on their own switch; kept by default)
+    "jeez": r"\b(?:j+e+e+z+|g+e+e+z+|jeezy|jeepers)\b",
+    # God, Jesus, Christ and Lord: muted unless a line is kept after the scan (see religious_lines)
     "god": r"\bgod\b",
-    "jesus": r"\b(?:jesus|jeezus|jeez)\b",
-    "christ": r"\bchrist\b",
+    "jesus": r"\b(?:jesus|jeezus)\b",
+    "christ": r"\b(?:christ|chris+akes?|christsakes?)\b",
+    "lord": r"\b(?:lord|lordy)\b",
     # already-censored spellings in subtitles: f**k, sh*t, b*tch, a**hole
     "obscured": r"(?<!\w)(?:f[*#@$%]+(?:k\w*|ing)|sh[*#@$%]+t\w*|b[*#@$%]+tch\w*"
                 r"|a[*#@$%]{2}(?:hole)?)(?!\w)",
 }
 
-# God, Jesus and Christ. They're muted unless you choose to keep a line after the scan
+# God, Jesus, Christ and Lord. They're muted unless you choose to keep a line after the scan
 # (the app lists every line they're in so you can decide).
-HOLY_RULES = ("god", "jesus", "christ")
+HOLY_RULES = ("god", "jesus", "christ", "lord")
 _HOLY_RE = re.compile("|".join("(?:%s)" % RULES[n] for n in HOLY_RULES), re.IGNORECASE)
 _DICK_NAME_RE = re.compile(r"Dick")   # capital D, rest lower case: a name (Dick Van Dyke, Moby Dick)
 
@@ -109,7 +121,7 @@ def is_holy(word):
 
 class ProfanityFilter:
     """Finds swear words in a line of text. Works like a regular expression (finditer,
-    search, sub). keep_holy=True leaves God, Jesus and Christ alone in that line, and
+    search, sub). keep_holy=True leaves God, Jesus, Christ and Lord alone in that line, and
     "Dick" with a capital D is left alone as a name when dick_name is on."""
 
     def __init__(self, pattern, dick_name=False):
@@ -140,7 +152,7 @@ class ProfanityFilter:
 
 
 def religious_lines(cues, pattern):
-    """Every subtitle line with God, Jesus or Christ in it, for the person to keep or mute.
+    """Every subtitle line with God, Jesus, Christ or Lord in it, for the person to keep or mute.
     Each: {"i": line number, "start": seconds, "parts": [[text, kind]...], "also": [other
     swear words in the line]}. kind is "holy", "swear" or "" for plain text."""
     out = []
@@ -778,7 +790,7 @@ def _whole_word(words):
 # --------------------------------------------------------------------------
 # Settings (the app's Settings page writes these; the command line reads them too)
 # --------------------------------------------------------------------------
-# What each word rule covers, for the Settings page. God, Jesus and Christ are set phrase
+# What each word rule covers, for the Settings page. God, Jesus, Christ and Lord are set
 # line by line after each scan (religious_lines).
 WORD_LABELS = [
     ("fuck", "fuck", "and every form: motherfucker, fucking ..."),
@@ -801,11 +813,16 @@ WORD_LABELS = [
     ("dammit", "dammit", ""),
     ("hell", "hell", "what the hell, go to hell"),
     ("crap", "crap", "crappy"),
+    ("jeez", "jeez", "geez, jeepers"),
     ("piss", "piss", "pissed, pissing ..."),
     ("obscured", "already-starred spellings", "f**k, sh*t, b*tch in the subtitles"),
+    ("sexual", "sexual words", "sex, sexy, horny, porn, boobs, tits, penis, blowjob ..."),
+    ("mild", "mild words", "frick, fricking, frigging, freaking, effing"),
 ]
+ALLOWED_BY_DEFAULT = ("crap", "jeez")
 DEFAULT_SETTINGS = {
-    "words": {rule: "mute" for rule, _, _ in WORD_LABELS},   # rule -> "mute" or "allow"
+    "words": {rule: "allow" if rule in ALLOWED_BY_DEFAULT else "mute"
+              for rule, _, _ in WORD_LABELS},   # rule -> "mute" or "allow"
     "dick_name": True,          # leave "Dick" (capital D) alone: it's a name
     "extra_words": [],          # more words to mute
     "whole_line": True,         # mute the whole subtitle line (False: just the word)
@@ -934,7 +951,7 @@ def cue_hits(start, end, text, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD,
 
 def find_hits(cues, pattern, lead_pad=LEAD_PAD, tail_pad=TAIL_PAD, whole_line=WHOLE_LINE,
               line_pad=LINE_PAD, keep=()):
-    """keep: line numbers where God, Jesus and Christ are kept (see kept_lines)."""
+    """keep: line numbers where God, Jesus, Christ and Lord are kept (see kept_lines)."""
     hits = []
     for i, (start, end, text) in enumerate(cues):
         hits += cue_hits(start, end, text, pattern, lead_pad, tail_pad, whole_line, line_pad,

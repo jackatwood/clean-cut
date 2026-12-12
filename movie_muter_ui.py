@@ -253,6 +253,11 @@ def inspect_job(job):
         job.audio_default = c.suggest_audio(audio)
         job.sub_default = -2
         job.english_track = c.english_track(subs)
+        if job.english_track is None and not job.sidecars:
+            # No subtitles to choose between: making them from the audio is the only way,
+            # so there's no "Automatic" choice.
+            job.sub_options = [o for o in job.sub_options if o["i"] != -2]
+            job.sub_default = -1
         if job.english_track is not None:
             job.fallback = "the English subtitles built into the movie"
         elif job.sidecars:
@@ -666,7 +671,7 @@ def run_job(job):
             checkpoint(job)
             if job.religious and not job.opts.get("preview"):
                 job.status = "review"
-                job.stage = "Choose which God, Jesus and Christ lines to keep"
+                job.stage = "Choose which God, Jesus, Christ and Lord lines to keep"
                 return
         if not job.hits:
             job.nothing = True
@@ -1248,7 +1253,7 @@ body.in-settings #drop, body.in-settings #listHead, body.in-settings #jobs, body
     <div class="card">
       <div class="card-head"><h3>More words to mute</h3></div>
       <p class="card-note">Separate words with commas. Each also catches -s, -ed, -ing and -er endings.</p>
-      <input class="field" id="extraWords" placeholder="for example: frick, heck, shut up" spellcheck="false">
+      <input class="field" id="extraWords" placeholder="for example: heck, gosh, shut up" spellcheck="false">
     </div>
 
     <div class="card">
@@ -1393,7 +1398,8 @@ function buildPicker(n, j){
     }else if(Number(v) <= -10){
       t = "Clean Cut checks the file against the movie's sound and lines it up if the timing is off.";
     }else if(v === "-1"){
-      t = "Clean Cut will listen to the movie and write its own subtitles. " + gen;
+      t = (j.sub_default === -1 && j.sub_note ? j.sub_note + " " : "") +
+          "Clean Cut will listen to the movie and write its own subtitles. " + gen;
     }
     hint.hidden = !t; hint.textContent = t;
   }
@@ -1434,7 +1440,7 @@ function drawMarks(n, j){
 function buildReview(n, j){
   var items = j.religious || [];
   n.review.innerHTML =
-    '<div class="rv-head"><b>' + plural(items.length, "line has", "lines have") + ' God, Jesus or Christ</b>' +
+    '<div class="rv-head"><b>' + plural(items.length, "line has", "lines have") + ' God, Jesus, Christ or Lord</b>' +
     '<span class="bulk"><button class="link" data-all="mute">Mute all</button><button class="link" data-all="keep">Keep all</button></span></div>' +
     '<p class="rv-note">All are set to Mute. Switch any you want to hear to Keep.</p><ul class="rv-list"></ul>';
   var list = n.review.querySelector(".rv-list");
@@ -1514,7 +1520,7 @@ function update(n, j){
   if(st === "probing") note = "Reading the movie’s audio and subtitle tracks.";
   else if(st === "choose") note = "Clean Cut reads the subtitles to find swear words, then mutes them in the audio.";
   else if(st === "queued") note = "Starts when the movie ahead of it finishes.";
-  else if(st === "review") note = (j.sub_note ? j.sub_note + " " : "") + "Scan finished. Before saving, choose which lines with God, Jesus or Christ to keep.";
+  else if(st === "review") note = (j.sub_note ? j.sub_note + " " : "") + "Scan finished. Before saving, choose which lines with God, Jesus, Christ or Lord to keep.";
   else if(st === "scanning") note = j.stage || "Reading the subtitles.";
   else if(st === "failed"){
     var parts = (j.detail || "").split("\n\n"), first = parts[0] || "";

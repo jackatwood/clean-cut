@@ -15,24 +15,27 @@ the movie's name, to IMDb's title search, so the cleaned copy gets the movie's o
 ## How it works
 
 1. Drop an MP4 (or MKV) on **Clean Cut.app**, or double-click the app and choose a movie.
-2. Clean Cut picks the English audio track and finds subtitles, in this order (you can pick one yourself):
+2. Clean Cut picks the English audio track and finds subtitles, in this order (you can pick one yourself;
+   if the movie has no subtitles at all, it goes straight to making them from the audio):
    1. **Built into the movie:** its own English text subtitles.
    2. **A subtitle file** that goes with the movie (see below).
    3. **Made from the audio:** see below. This is the last resort because it's the slowest.
 3. It scans the subtitles for swear words.
-4. If any lines have God, Jesus or Christ, it lists them so you can choose (see below).
+4. If any lines have God, Jesus, Christ or Lord, it lists them so you can choose (see below).
 5. Each subtitle line that contains a swear word is silenced for as long as it is on screen.
 6. A new file, `<Movie Name> (cleaned).mkv` (or `.mp4`, see Settings), is saved next to the original. The video isn't
    re-encoded, so quality is unchanged and it finishes quickly.
 
 MKV files play in VLC, IINA, Infuse, Plex and most TVs, but not in QuickTime Player.
 
-## God, Jesus and Christ
+## God, Jesus, Christ and Lord
 
-After the scan, Clean Cut lists every line in the movie that has God, Jesus or Christ in it,
+After the scan, Clean Cut lists every line in the movie that has God, Jesus, Christ
+(including "Chrissake") or Lord in it,
 with the word highlighted. **They're all set to Mute.** Switch any line you want to hear to
 **Keep** (or use Keep all), then click **Save the clean copy**. A kept line isn't silenced
-and its words aren't starred out in the subtitles.
+and its words aren't starred out in the subtitles. "Jeez" and "Geez" aren't on this list:
+they have their own switch in Settings, set to Allow.
 
 ## Using your own subtitle file
 
@@ -71,7 +74,10 @@ You can also pick this option for a movie whose built-in subtitles are poor.
 Click **Settings** at the top right of the Clean Cut window. Changes save as you go and apply
 to the next movie you clean.
 
-- **Words:** set each swear word to Mute or Allow. Everything starts on Mute.
+- **Words:** set each swear word to Mute or Allow. Everything starts on Mute except **crap**
+  and **jeez** (Jeez, Geez), which start on Allow. Two switches cover groups of words:
+  **sexual words** (sex, sexy, horny, porn, boobs, tits, penis, blowjob and more) and
+  **mild words** (frick, fricking, frigging, freaking, effing). Both start on Mute.
 - **"Dick" as a name:** on by default, so "Dick" with a capital D (Dick Van Dyke, Moby Dick)
   is left alone. Lower-case "dick" follows the Words setting.
 - **More words to mute:** your own list, separated by commas.

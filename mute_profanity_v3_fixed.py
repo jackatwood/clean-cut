@@ -240,6 +240,20 @@ def watch_processes(callback):
     _WATCH.callback = callback
 
 
+def script_flag():
+    """ffmpeg 7 and newer read a filter from a file with -/filter_complex; older ones need
+    -filter_complex_script (which the newest builds no longer accept)."""
+    try:
+        first = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True,
+                               errors="replace").stdout.split("\n")[0]
+        m = re.search(r"version n?(\d+)\.", first)
+        if m and int(m.group(1)) < 7:
+            return "-filter_complex_script"
+    except OSError:
+        pass
+    return "-/filter_complex"
+
+
 def run(cmd, **kw):
     callback = getattr(_WATCH, "callback", None)
     if callback is None:
@@ -1637,7 +1651,7 @@ def main():
             sys.exit("The cleaned copy would replace the original. Pick another name with -o.")
         is_mp4 = output.lower().endswith((".mp4", ".m4v", ".mov"))
         cmd = ["ffmpeg", "-y", "-i", args.input, "-i", full_srt, "-i", context_srt,
-               "-filter_complex_script", graph_file]
+               script_flag(), graph_file]
         # Only real video tracks: rips often hide a logo or cover picture as a second "video"
         # track (an attached JPEG), which confuses players if it's copied over.
         videos, has_video = [s for s in streams if s.get("codec_type") == "video"], False

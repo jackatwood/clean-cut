@@ -49,6 +49,11 @@ jobs:
           Get-ChildItem dl\whisper -Recurse -Include *.dll, whisper-cli.exe | Copy-Item -Destination bin
           Get-ChildItem bin
 
+      - name: Check picture-subtitle reading
+        run: |
+          $env:PATH = "$PWD\bin;$env:PATH"
+          python windows\ci_ocr_check.py "windows\tests\Farm Day PGS.mkv"
+
       - name: Test the Python source on Windows
         run: |
           $env:PATH = "$PWD\bin;$env:PATH"

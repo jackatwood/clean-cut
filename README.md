@@ -2,14 +2,14 @@
 
 # Clean Cut
 
-A Mac app that makes a family-friendly copy of a movie. It reads the movie's English
+An app for Mac and Windows that makes a family-friendly copy of a movie. It reads the movie's English
 subtitles, finds the swear words, silences those lines in the audio, and saves a new MKV,
 named after the movie (for example `The Prestige (cleaned).mkv`), with two subtitle tracks:
 
 - **Full Movie:** every subtitle line, with swear words shown as `****`
 - **Mute Context:** only the muted lines, so you can see what was said, starred out
 
-Everything runs on your own Mac and your movie is never uploaded. The only thing sent out is
+Everything runs on your own computer and your movie is never uploaded. The only thing sent out is
 the movie's name, to IMDb's title search, so the cleaned copy gets the movie's official name.
 
 ## How it works
@@ -61,7 +61,7 @@ you to check the muted lines.
 ## Picture subtitles (Blu-ray and DVD)
 
 Many Blu-ray and DVD rips have subtitles stored as pictures (PGS or VobSub) instead of text.
-Clean Cut reads the words in each picture with your Mac's built-in text recognition, then
+Clean Cut reads the words in each picture with the computer's built-in text recognition, then
 cleans the movie as usual. It takes about a minute or two for a full movie. Text subtitles are
 still used first when a movie has both. A word can be misread now and then (more often on
 blurry DVD subtitles), so check the muted lines.
@@ -98,7 +98,22 @@ to the next movie you clean.
 Settings are kept in `~/Library/Application Support/CleanCut/settings.json`. The command line
 uses them too.
 
-## What you need
+## Windows
+
+Download `Clean-Cut-Setup.exe` from the [latest release](../../releases/latest) and open it.
+Everything Clean Cut needs (ffmpeg, whisper.cpp, Windows' own text recognition for picture
+subtitles) is included, so there's nothing else to install. It installs just for you, with no
+administrator password, and adds Clean Cut to the Start menu (and, if you leave the boxes
+ticked, the desktop and a **Clean with Clean Cut** entry when you right-click a movie).
+
+The installer isn't signed with a paid certificate, so the first time Windows may say
+"Windows protected your PC". Click **More info**, then **Run anyway**. Clean Cut opens in your
+web browser, just like on the Mac. Settings are kept in `%LOCALAPPDATA%\CleanCut`.
+
+The Windows version is built and tested by GitHub on a Windows computer every release (see
+`.github/workflows/windows.yml` and the `windows` folder).
+
+## What you need (Mac)
 
 - A Mac
 - **Python 3**: [python.org/downloads/macos](https://www.python.org/downloads/macos/)
@@ -106,7 +121,7 @@ uses them too.
 - Optional, for movies without text subtitles: **whisper.cpp**, installed with
   `brew install whisper-cpp`
 
-## Install
+## Install (Mac)
 
 **Option 1: download the app.** Get `Clean-Cut.zip` from the
 [latest release](../../releases/latest), unzip it and move **Clean Cut.app** to Applications.

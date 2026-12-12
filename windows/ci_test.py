@@ -82,6 +82,8 @@ def run_test(home, movie, min_lines):
                 print("   %5.1f s  %s  %s" % (time.time() - t, j["status"], j.get("stage") or ""))
             if j and j["status"] in states:
                 return j
+            if j and j["status"] == "done" and "done" not in states:
+                raise SystemExit("FAIL: finished early: %s" % json.dumps(j)[:3000])
             if j and j["status"] == "failed":
                 raise SystemExit("FAIL: %s\n%s" % (j.get("error"), j.get("detail")))
             time.sleep(0.5)

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Clean Cut: mute the swearing in your movies</title>
-<meta name="description" content="A free Mac app that silences swear words in your movies using their subtitles, and stars them out on screen. Runs on your Mac.">
+<meta name="description" content="A free app for Mac and Windows that silences swear words in your movies using their subtitles, and stars them out on screen. Runs on your own computer.">
 <link rel="icon" href="logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -142,6 +142,13 @@ select{appearance:none;width:100%;background:var(--screen) url("data:image/svg+x
 .gt .m li{color:var(--dim)}
 
 /* setup */
+.os-tabs{display:inline-flex;gap:4px;padding:4px;margin:4px 0 22px;background:var(--screen);border-radius:999px}
+.os-tabs button{border:0;background:transparent;color:var(--dim);font:600 15px var(--body);padding:9px 22px;border-radius:999px;cursor:pointer;transition:background .2s,color .2s}
+.os-tabs button[aria-selected="true"]{background:var(--cut);color:#fff}
+.os-tabs button:hover:not([aria-selected="true"]){color:var(--ink)}
+.os-pane{animation:paneIn .35s ease}
+@keyframes paneIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.btn svg{flex:none}
 .setup{display:grid;grid-template-columns:1fr 1fr;gap:40px}
 .setup h3{margin:0 0 10px;font-size:18px}
 .setup ol{margin:0;padding-left:20px;color:var(--dim)}
@@ -181,12 +188,13 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
   <header class="hero">
     <div>
       <h1>Mute the swearing. Keep the movie.</h1>
-      <p class="lede">Clean Cut is a free Mac app that makes a family-friendly copy of a movie. It finds the swear words in the subtitles, <strong>silences those lines</strong>, and stars them out on screen.</p>
+      <p class="lede">Clean Cut is a free app for Mac and Windows that makes a family-friendly copy of a movie. It finds the swear words in the subtitles, <strong>silences those lines</strong>, and stars them out on screen.</p>
       <div class="ctas">
-        <a class="btn blue" href="https://github.com/jackatwood/clean-cut/releases/latest/download/Clean-Cut.zip">Download for Mac</a>
+        <a class="btn blue" id="dlMac" href="https://github.com/jackatwood/clean-cut/releases/latest/download/Clean-Cut.zip"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.4 12.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9-.8 0-2-.9-3.4-.9-1.7 0-3.3 1-4.2 2.6-1.8 3.1-.5 7.7 1.3 10.2.8 1.2 1.8 2.6 3.1 2.5 1.2 0 1.7-.8 3.2-.8s1.9.8 3.2.8c1.3 0 2.2-1.2 3-2.4.9-1.4 1.3-2.7 1.3-2.8 0 0-2.6-1-2.6-4.2zM13.9 5c.7-.8 1.1-1.9 1-3-1 0-2.1.7-2.8 1.5-.6.7-1.2 1.8-1 2.9 1 .1 2.1-.6 2.8-1.4z"/></svg>Download for Mac</a>
+        <a class="btn blue" id="dlWin" href="https://github.com/jackatwood/clean-cut/releases/latest/download/Clean-Cut-Setup.exe"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M2 4.5l8.2-1.1v7.9H2zM11.2 3.2L22 1.7v9.6H11.2zM2 12.3h8.2v7.9L2 19.1zM11.2 12.3H22v9.9l-10.8-1.5z"/></svg>Download for Windows</a>
         <a class="btn quiet" href="#try">Try the demo</a>
       </div>
-      <p class="small">Free. Runs on your Mac, nothing is uploaded.</p>
+      <p class="small">Free. Runs on your own computer, nothing is uploaded.</p>
     </div>
     <div class="screen" id="hero" aria-label="Example: a subtitle where the swear word is muted and starred out">
       <div class="scene"></div>
@@ -202,7 +210,7 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
     <h2>How it works</h2>
     <p class="intro">Drop a movie on the app. A few minutes later there's a clean copy next to it. Your original is never changed.</p>
     <ol class="steps">
-      <li><h3>It reads the subtitles</h3><p>It uses the English subtitles built into the movie, even Blu-ray and DVD picture subtitles (your Mac reads the words in them). None? It uses a subtitle file that goes with the movie and lines it up with the sound. Last resort, it listens to the movie and writes its own.</p></li>
+      <li><h3>It reads the subtitles</h3><p>It uses the English subtitles built into the movie, even Blu-ray and DVD picture subtitles (your computer reads the words in them). None? It uses a subtitle file that goes with the movie and lines it up with the sound. Last resort, it listens to the movie and writes its own.</p></li>
       <li><h3>It mutes each bad line</h3><p>Every line with a swear word goes silent for as long as it's on screen. The picture isn't touched, so quality stays the same.</p></li>
       <li><h3>You get two subtitle tracks</h3><p><strong>Full Movie</strong> has every line with swear words starred out. <strong>Mute Context</strong> shows only the muted lines, so you can follow what was said.</p></li>
     </ol>
@@ -225,7 +233,7 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
         <div class="app-body">
           <div class="a-top"><img src="logo.png" alt=""><div>Clean <b>Cut</b></div></div>
           <article id="job"></article>
-          <p class="demo-note">Demo only. The Mac app does this with your real movie files.</p>
+          <p class="demo-note">Demo only. The app does this with your real movie files.</p>
         </div>
       </div>
     </div>
@@ -247,6 +255,32 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
 <section class="band" id="setup">
   <div class="wrap">
     <h2>Get Clean Cut</h2>
+    <div class="os-tabs" role="tablist">
+      <button role="tab" data-os="mac" aria-selected="true">Mac</button>
+      <button role="tab" data-os="win" aria-selected="false">Windows</button>
+    </div>
+    <div class="os-pane" data-os="win" hidden>
+      <p class="intro">Everything Clean Cut needs comes in one installer. No extra tools, no Terminal.</p>
+      <div class="setup">
+        <div>
+          <h3>Install</h3>
+          <ol>
+            <li><a href="https://github.com/jackatwood/clean-cut/releases/latest/download/Clean-Cut-Setup.exe">Download Clean-Cut-Setup.exe</a> and open it.</li>
+            <li>If Windows says <strong>&ldquo;Windows protected your PC&rdquo;</strong>, click <strong>More info</strong>, then <strong>Run anyway</strong>. Clean Cut is free and isn&rsquo;t signed with a paid certificate, so Windows asks once.</li>
+            <li>Click through the setup. It installs just for you, with no administrator password.</li>
+          </ol>
+        </div>
+        <div>
+          <h3>Use it</h3>
+          <ol>
+            <li>Open <strong>Clean Cut</strong> from the Start menu or the desktop. It opens in your web browser.</li>
+            <li>Drop a movie in, or right-click a movie and choose <strong>Clean with Clean Cut</strong>.</li>
+            <li>Cleaned movies are saved next to the original as MKV files, like <strong>The Prestige (cleaned).mkv</strong>. They play in VLC, Plex and most TVs. On Windows, VLC is the easy choice.</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+    <div class="os-pane" data-os="mac">
     <p class="intro">Clean Cut needs two free tools that it uses behind the scenes. Copy each line into Terminal.</p>
     <div class="setup">
       <div>
@@ -272,6 +306,7 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
         </ol>
       </div>
     </div>
+    </div>
   </div>
 </section>
 
@@ -282,6 +317,21 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
 <script>
 (function(){
 var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/* ---- Mac / Windows: show this computer's download and setup first ---- */
+var isWin = /Windows/i.test(navigator.userAgent);
+function showOS(os){
+  document.querySelectorAll(".os-tabs button").forEach(function(b){ b.setAttribute("aria-selected", b.dataset.os === os ? "true" : "false"); });
+  document.querySelectorAll(".os-pane").forEach(function(p){ p.hidden = p.dataset.os !== os; });
+}
+document.querySelectorAll(".os-tabs button").forEach(function(b){ b.addEventListener("click", function(){ showOS(b.dataset.os); }); });
+if(isWin){
+  showOS("win");
+  var w = document.getElementById("dlWin"), m = document.getElementById("dlMac");
+  m.parentNode.insertBefore(w, m); m.className = "btn quiet";
+} else {
+  document.getElementById("dlWin").className = "btn quiet";
+}
 
 /* ---- hero: a caption, a blue cut, the word becomes **** and the sound drops ---- */
 var heroLines = [["Oh my ", "God", ", look at the size of that fish!"], ["What the ", "hell", " just happened?"], ["Get that ", "crap", " off the table."]];
@@ -303,7 +353,7 @@ var MOVIES = [
   {name:"Lake Weekend.mp4", dur:6120, subs:["Built in: English, MP4 text"], gen:false, fb:"the English subtitles built into the movie",
    lines:[[312,"Oh my ****, look at the size of that fish!"],[1404,"What the **** just happened?"],[2210,"Get that **** off the table."],
           [2251,"****, I left the keys in the boat."],[3880,"****! The canoe is drifting!"],[5012,"Who cares what that **** said?"]]},
-  {name:"Night Shift.mkv", dur:7380, subs:["Built in: English, PGS (pictures, read as text)"], gen:false, pics:true, fb:"the English picture subtitles built into the movie. It reads the words in each picture with your Mac’s built-in text recognition",
+  {name:"Night Shift.mkv", dur:7380, subs:["Built in: English, PGS (pictures, read as text)"], gen:false, pics:true, fb:"the English picture subtitles built into the movie. It reads the words in each picture with your computer’s built-in text recognition",
    lines:[[655,"Are you **** kidding me?"],[2930,"This place is a **** mess."],[4410,"Oh ****, he's coming back."],[6702,"Get the **** out of here!"]]},
   {name:"Paper Planes.mp4", dur:5400, subs:["Built in: English, SRT"], gen:false, fb:"the English subtitles built into the movie", lines:[]}
 ];

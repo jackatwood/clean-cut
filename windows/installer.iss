@@ -16,7 +16,9 @@ AppSupportURL=https://github.com/jackatwood/clean-cut
 DefaultDirName={autopf}\Clean Cut
 DefaultGroupName=Clean Cut
 DisableProgramGroupPage=yes
-DisableDirPage=auto
+DisableDirPage=yes
+DisableWelcomePage=no
+DisableReadyPage=yes
 ; Installs just for this person, so Windows doesn't ask for an administrator password.
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog

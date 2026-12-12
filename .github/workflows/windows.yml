@@ -118,8 +118,11 @@ jobs:
           }
           Start-Sleep 6; Shot "1-welcome"
           $ws = New-Object -ComObject WScript.Shell
-          $null = $ws.AppActivate($p.Id); Start-Sleep 1; $ws.SendKeys("{ENTER}"); Start-Sleep 3; Shot "2-next"
-          $null = $ws.AppActivate($p.Id); Start-Sleep 1; $ws.SendKeys("{ENTER}"); Start-Sleep 3; Shot "3-next"
+          $null = $ws.AppActivate($p.Id); Start-Sleep 1; $ws.SendKeys("{ENTER}"); Start-Sleep 3; Shot "2-shortcuts"
+          $null = $ws.AppActivate($p.Id); Start-Sleep 1; $ws.SendKeys("{ENTER}"); Start-Sleep 20; Shot "3-finished"
+          $null = $ws.AppActivate($p.Id); Start-Sleep 1; $ws.SendKeys(" "); Start-Sleep 1; $ws.SendKeys("{ENTER}"); Start-Sleep 3
+          $u = "$env:LOCALAPPDATA\Programs\Clean Cut\unins000.exe"
+          if (Test-Path $u) { Start-Process $u -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait }
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           Get-Process | Where-Object { $_.Name -like "Clean-Cut-Setup*" } | Stop-Process -Force -ErrorAction SilentlyContinue
 

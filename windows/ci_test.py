@@ -24,6 +24,8 @@ def main():
     ap.add_argument("movie")
     a = ap.parse_args()
 
+    if a.exe:   # check the result with the ffprobe that ships with the app
+        os.environ["PATH"] = os.path.join(os.path.dirname(os.path.abspath(a.exe)), "bin") + os.pathsep + os.environ["PATH"]
     work = tempfile.mkdtemp(prefix="cleancut-test-")
     home = os.path.join(work, "home")
     os.makedirs(home)

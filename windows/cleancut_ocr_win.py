@@ -39,22 +39,19 @@ async def _read(engine, path):
 
 
 async def _run(paths):
+    # One picture at a time: Windows' reader gives empty results when asked to read
+    # several at once.
     engine = _engine()
-    done = 0
-    gate = asyncio.Semaphore(6)
-
-    async def one(i, path):
-        nonlocal done
-        async with gate:
+    for i, path in enumerate(paths):
+        text = ""
+        for attempt in range(2):
             try:
                 text = await _read(engine, path)
-            except Exception:
-                text = ""
-        done += 1
-        sys.stdout.write(json.dumps({"i": i, "text": text, "done": done}) + "\n")
+                break
+            except Exception as exc:
+                sys.stderr.write("picture %d: %s\n" % (i, exc))
+        sys.stdout.write(json.dumps({"i": i, "text": text, "done": i + 1}) + "\n")
         sys.stdout.flush()
-
-    await asyncio.gather(*(one(i, p) for i, p in enumerate(paths)))
 
 
 def main():

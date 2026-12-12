@@ -9,3 +9,5 @@ print("helper:", m.find_ocr_helper())
 n = m.read_picture_subs(movie, 0, codec, dest, progress=lambda t: print("  ", t))
 print(n, "lines")
 print(open(dest, encoding="utf-8").read()[:1500])
+if n < 20:
+    raise SystemExit("FAIL: only %d lines read" % n)

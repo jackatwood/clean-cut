@@ -372,12 +372,13 @@ def make_subtitles(job, c):
     def progress(step, pct):
         checkpoint(job)   # stops the speech model download too
         if step == "download":
-            job.stage = "Downloading the speech model (one time only, about 490 MB): %d%%" % pct
+            job.stage = "Downloading the speech models (one time only, about 1.1 GB): %d%%" % pct
             job.gen_percent = 0.0
         elif step == "audio":
             job.stage = "Reading the audio"
         else:
-            job.stage = "Listening to the movie and writing subtitles"
+            job.stage = ("Listening to the movie and writing subtitles" if pct < 60 else
+                         "Listening again to catch hard-to-hear words")
             job.gen_percent = pct
 
     def keep(proc):
@@ -1507,7 +1508,7 @@ function buildPicker(n, j){
   var sel = n.pick.querySelector(".pick-sub");
   function showHint(){
     var v = sel.value, t = "";
-    var gen = "Making subtitles runs on your Mac and can take a while for a full movie. The first time, it downloads a speech model (about 490 MB)." +
+    var gen = "Making subtitles runs on your Mac and can take a while for a full movie. It listens three times with two speech models to catch hard-to-hear words, so allow about 10 minutes per hour of movie. The first time, it downloads the models (about 1.1 GB)." +
         (WHISPER_OK ? "" : " It needs whisper.cpp first: open Terminal and run brew install whisper-cpp.");
     if(v === "-2"){
       t = (j.sub_note ? j.sub_note + " " : "") + "Clean Cut will use " + j.fallback + ".";

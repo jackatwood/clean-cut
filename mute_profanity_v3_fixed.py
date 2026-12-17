@@ -83,7 +83,7 @@ RULES = {
     "pussy": r"\bp+u+s+s+(?:y|ies)\b",
     "piss": r"\bp+i+s+s+\w*",
     "hell": r"\bh+e+l+l+(?:s|a|uva|ish)?\b",
-    "douche": r"\bdouch(?:e|es|ebag|ebags|ey)\b",
+    "douche": r"\bd(?:ou|oo)(?:ch|sh)(?:e|ey|ie|y|ing|bag|nozzle|canoe)\w*",   # douchebag, douchbag, dooshbag ...
     "brit": r"\b(?:bollocks|bollocking|wank(?:er|ers|ing|ed)?|tosser|twats?|pricks?"
             r"|bugger(?:s|ed|ing)?)\b",
     "slurs": r"\bn+i+g{2,}(?:e+r+|a+h*)s?\b|\bf+a+g{2,}(?:o+t+|y)s?\b",
@@ -829,15 +829,27 @@ def read_picture_subs(video, sub_index, codec, dest, progress=None):
 
 # --------------------------------------------------------------------------
 # Making subtitles from the audio (for movies with no text subtitles)
-# Uses whisper.cpp (brew install whisper-cpp), which runs on this Mac. The speech
-# model is downloaded once (about 490 MB) and kept in Clean Cut's folder.
+# Uses whisper.cpp (brew install whisper-cpp), which runs on this Mac. Two speech models
+# listen: Whisper large-v3-turbo does the main pass (it hears far more words), and the
+# smaller Whisper small.en listens again as a backup, so a swear word either one hears is
+# caught. The models are downloaded once (about 1.1 GB together) and kept in Clean Cut's folder.
 # --------------------------------------------------------------------------
 IS_WIN = os.name == "nt"
 CLEANCUT_HOME = os.path.expanduser(os.environ.get("MOVIE_MUTER_HOME") or (
     os.path.join(os.environ.get("LOCALAPPDATA") or "~", "CleanCut") if IS_WIN
     else "~/Library/Application Support/CleanCut"))
-WHISPER_MODEL = "ggml-small.en.bin"
-WHISPER_MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + WHISPER_MODEL
+WHISPER_MODEL = "ggml-large-v3-turbo-q5_0.bin"    # main pass (about 570 MB)
+BACKUP_MODEL = "ggml-small.en.bin"                 # backup pass (about 490 MB)
+MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
+LISTEN_RECIPE = "turbo+small+small-3"
+SHIFT = 15.0   # the third listen hears the movie 15 s later, so its 30-second chunks fall differently   # change when the listening changes, so movies are heard again
+# The big model sometimes tidies up swearing (leaves it out or softens it), and in loud scenes
+# any single listen can miss a shouted word. So the small model, which writes swearing down
+# as it is, listens twice more: once to the movie's own sound, and once to the cleaned-up
+# dialogue with a hint that this is uncensored dialogue (the hint makes the big model invent
+# swear lines, but not the small one). A swear word any of the three hears is caught.
+LISTEN_PROMPT = ("Uncensored movie dialogue, transcribed word for word, including swearing: "
+                 "fuck, shit, damn, hell, ass, bitch, goddamn.")
 WHISPER_MISSING = ("Making subtitles needs whisper.cpp. Reinstall Clean Cut." if IS_WIN else
                    "Making subtitles needs whisper.cpp. Open Terminal and run:  brew install whisper-cpp")
 
@@ -849,21 +861,27 @@ def find_whisper():
     return None
 
 
-def generated_srt_path(video):
-    """Where subtitles made for this movie are kept, so they're only made once."""
+def _movie_key(video):
     st = os.stat(video)
-    key = hashlib.sha1(("%s|%d|%d" % (os.path.abspath(video), st.st_size, int(st.st_mtime))).encode()).hexdigest()[:16]
+    return hashlib.sha1(("%s|%d|%d" % (os.path.abspath(video), st.st_size, int(st.st_mtime))).encode()).hexdigest()[:16]
+
+
+def generated_srt_path(video):
+    """Where subtitles made for this movie are kept, so they're only made once
+    (made again if the way Clean Cut listens has changed since)."""
+    key = hashlib.sha1((_movie_key(video) + "|" + LISTEN_RECIPE).encode()).hexdigest()[:16]
     return os.path.join(CLEANCUT_HOME, "generated_subs", key + ".srt")
 
 
-def ensure_whisper_model(progress=None):
+def ensure_whisper_model(progress=None, name=WHISPER_MODEL, span=(0.0, 100.0)):
+    """Download a speech model once. progress("download", percent) covers span of the total."""
     folder = os.path.join(CLEANCUT_HOME, "models")
-    path = os.path.join(folder, WHISPER_MODEL)
+    path = os.path.join(folder, name)
     if os.path.isfile(path) and os.path.getsize(path) > 100 * 1024 * 1024:
         return path
     os.makedirs(folder, exist_ok=True)
     part = path + ".part"
-    req = urllib.request.Request(WHISPER_MODEL_URL, headers={"User-Agent": "CleanCut"})
+    req = urllib.request.Request(MODEL_URL + name, headers={"User-Agent": "CleanCut"})
     try:
         with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
             total, got = int(r.headers.get("Content-Length") or 0), 0
@@ -874,7 +892,7 @@ def ensure_whisper_model(progress=None):
                 f.write(chunk)
                 got += len(chunk)
                 if progress and total:
-                    progress("download", 100.0 * got / total)
+                    progress("download", span[0] + (span[1] - span[0]) * got / total)
     except Exception as exc:
         try:
             os.remove(part)
@@ -886,40 +904,121 @@ def ensure_whisper_model(progress=None):
     return path
 
 
+def _speech_filter(video, audio_index):
+    """Make the dialogue easier to hear: on 5.1/7.1 sound use mostly the centre channel
+    (where film dialogue lives), keep the speech frequencies, and even out the volume so quiet
+    lines aren't lost next to loud music and explosions."""
+    mix = ""
+    try:
+        info = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "a:%d" % audio_index,
+                               "-show_entries", "stream=channel_layout,channels", "-of", "json",
+                               video]).stdout)["streams"][0]
+        layout = info.get("channel_layout") or ""
+        if info.get("channels", 2) >= 3 and ("5.1" in layout or "7.1" in layout or "6.1" in layout):
+            mix = "pan=mono|c0=0.8*FC+0.1*FL+0.1*FR,"
+    except Exception:
+        pass
+    return mix + "highpass=f=80,lowpass=f=8000,dynaudnorm=f=150:g=15:p=0.9:m=20"
+
+
+def _listen(whisper, model, wav, base, extra, progress, span, on_proc):
+    cmd = [whisper, "-m", model, "-f", wav, "-l", "en", "-osrt", "-of", base,
+           "-ml", "42", "-sow", "-pp"] + extra
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE, text=True, errors="replace",
+                            start_new_session=True)
+    if on_proc:
+        on_proc(proc)
+    tail = []
+    for line in proc.stderr:
+        m = re.search(r"progress\s*=\s*(\d+)%", line)
+        if m:
+            if progress:
+                progress("transcribe", span[0] + (span[1] - span[0]) * float(m.group(1)) / 100)
+        elif line.strip():
+            tail = (tail + [line.strip()])[-6:]
+    if proc.wait() != 0 or not os.path.isfile(base + ".srt"):
+        raise RuntimeError("whisper.cpp couldn't make subtitles:\n" + "\n".join(tail))
+    return parse_srt(base + ".srt")
+
+
+def combine_listens(main, backups, pattern):
+    """The main transcript, plus any line from a backup where it heard a swear word that the
+    main one has nothing for at that moment (the big model sometimes drops or misplaces one).
+    Where the big model got stuck repeating one line (it does in loud scenes), that stretch is
+    filled from the first backup instead. Returns (cues, number of lines added)."""
+    cues = []   # [start, end, text, times repeated]
+    for a, b, text in main:
+        text = text.strip()
+        if not text:
+            continue
+        if cues and cues[-1][2] == text and a - cues[-1][1] < 1.5:
+            cues[-1][1] = max(cues[-1][1], b)
+            cues[-1][3] += 1
+            continue
+        cues.append([a, b, text, 1])
+    stuck = [(c[0], c[1]) for c in cues if c[3] >= 3]
+    cues = [c for c in cues if c[3] < 3]
+    added = 0
+    if stuck and backups:
+        for a, b, text in backups[0]:
+            if text.strip() and any(sa - 0.5 < a and b < sb + 0.5 for sa, sb in stuck):
+                cues.append([a, b, text.strip(), 1])
+                added += 1
+    hits = [(c[0], c[1]) for c in cues if pattern.search(c[2])]
+    for a, b, text in (c for backup in backups for c in backup):
+        text = text.strip()
+        if not text or not pattern.search(text):
+            continue
+        if any(ha < b + 2.0 and hb > a - 2.0 for ha, hb in hits):
+            continue
+        cues.append([a, b, text, 1])
+        hits.append((a, b))
+        added += 1
+    cues.sort(key=lambda c: (c[0], c[1]))
+    return [(c[0], c[1], c[2]) for c in cues], added
+
+
 def generate_srt(video, audio_index, dest, progress=None, on_proc=None):
     """Listen to one audio track and write English subtitles to dest (an .srt file).
     progress(step, percent) is called with step "download", "audio" or "transcribe".
-    on_proc(process) receives the whisper process so it can be stopped."""
+    on_proc(process) receives each whisper process so it can be stopped."""
     whisper = find_whisper()
     if not whisper:
         raise RuntimeError(WHISPER_MISSING)
-    model = ensure_whisper_model(progress)
+    model = ensure_whisper_model(progress, WHISPER_MODEL, (0.0, 54.0))
+    backup = ensure_whisper_model(progress, BACKUP_MODEL, (54.0, 100.0))
     with tempfile.TemporaryDirectory() as tmp:
-        wav = os.path.join(tmp, "audio.wav")
+        plain, clear = os.path.join(tmp, "audio.wav"), os.path.join(tmp, "clear.wav")
+        shifted = os.path.join(tmp, "shifted.wav")
         if progress:
             progress("audio", 0.0)
-        run(["ffmpeg", "-y", "-v", "error", "-i", video, "-map", "0:a:%d" % audio_index,
-             "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav])
-        base = os.path.join(tmp, "subs")
-        cmd = [whisper, "-m", model, "-f", wav, "-l", "en", "-osrt", "-of", base,
-               "-ml", "42", "-sow", "-pp"]
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.PIPE, text=True, errors="replace",
-                                start_new_session=True)
-        if on_proc:
-            on_proc(proc)
-        tail = []
-        for line in proc.stderr:
-            m = re.search(r"progress\s*=\s*(\d+)%", line)
-            if m:
-                if progress:
-                    progress("transcribe", float(m.group(1)))
-            elif line.strip():
-                tail = (tail + [line.strip()])[-6:]
-        if proc.wait() != 0 or not os.path.isfile(base + ".srt"):
-            raise RuntimeError("whisper.cpp couldn't make subtitles:\n" + "\n".join(tail))
-        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-        shutil.copyfile(base + ".srt", dest)
+        src = ["ffmpeg", "-y", "-v", "error", "-i", video, "-map", "0:a:%d" % audio_index]
+        out = ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]
+        speech = _speech_filter(video, audio_index)
+        run(src + out + [plain] + ["-map", "0:a:%d" % audio_index, "-af", speech] + out + [clear]
+            + ["-map", "0:a:%d" % audio_index, "-af", speech + ",adelay=%d:all=1" % (SHIFT * 1000)]
+            + out + [shifted])
+        # -mc 0: each 30-second chunk is heard fresh. Otherwise the big model can get stuck
+        # repeating one line for minutes in loud scenes and lose the real dialogue.
+        main = _listen(whisper, model, clear, os.path.join(tmp, "main"), ["-mc", "0"],
+                       progress, (0.0, 60.0), on_proc)
+        second = _listen(whisper, backup, plain, os.path.join(tmp, "backup"), [],
+                         progress, (60.0, 80.0), on_proc)
+        third = _listen(whisper, backup, shifted, os.path.join(tmp, "backup2"), ["--prompt", LISTEN_PROMPT],
+                        progress, (80.0, 100.0), on_proc)
+        third = [(max(0.0, a - SHIFT), b - SHIFT, t) for a, b, t in third if b > SHIFT + 0.05]
+    try:
+        pattern = build_pattern(settings=dict(load_settings(), words={}, extra_words=[]))
+    except Exception:
+        pattern = build_pattern()
+    cues, _ = combine_listens(main, [second, third], pattern)
+    if os.environ.get("CLEANCUT_KEEP_LISTENS"):   # for testing: keep both transcripts
+        write_srt(main, dest + ".main.srt")
+        write_srt(second, dest + ".backup.srt")
+        write_srt(third, dest + ".backup2.srt")
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    write_srt(cues, dest)
     return dest
 
 
@@ -934,8 +1033,7 @@ SIDECAR_TAGS = ("", ".en", ".eng", ".english")
 
 def folder_srt_path(video):
     """Where the lined-up copy of a subtitle file from the movie's folder is kept."""
-    return generated_srt_path(video).replace(os.sep + "generated_subs" + os.sep,
-                                             os.sep + "folder_subs" + os.sep)
+    return os.path.join(CLEANCUT_HOME, "folder_subs", _movie_key(video) + ".srt")
 
 
 def find_sidecar_subs(video):

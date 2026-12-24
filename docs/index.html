@@ -188,7 +188,7 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
       </div>
       <p class="small">Free. Runs on your Mac, nothing is uploaded.</p>
     </div>
-    <div class="screen" id="hero" aria-label="Example: a subtitle where the swear word is muted and starred out">
+    <div class="screen" id="hero" aria-label="Example: a silly stand-in word is muted and starred out">
       <div class="scene"></div>
       <div class="wave live" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><span class="muted">Muted</span></div>
       <div class="caption" id="heroCap"></div>
@@ -203,7 +203,7 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
     <p class="intro">Drop a movie on the app. A few minutes later there's a clean copy next to it. Your original is never changed.</p>
     <ol class="steps">
       <li><h3>It reads the subtitles</h3><p>It uses the English subtitles built into the movie, even Blu-ray and DVD picture subtitles (your Mac reads the words in them). None? It uses a subtitle file that goes with the movie and lines it up with the sound. Last resort, it listens to the movie and writes its own.</p></li>
-      <li><h3>It mutes each bad line</h3><p>Every line with a swear word goes silent for as long as it's on screen. The picture isn't touched, so quality stays the same.</p></li>
+      <li><h3>It mutes each bad line</h3><p>Every line with a swear word goes silent for as long as it's on screen. The picture isn't touched, so quality stays the same (unless you ask for scenes to be cut).</p></li>
       <li><h3>You get two subtitle tracks</h3><p><strong>Full Movie</strong> has every line with swear words starred out. <strong>Mute Context</strong> shows only the muted lines, so you can follow what was said.</p></li>
     </ol>
   </div>
@@ -234,13 +234,25 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
 
 <section class="band">
   <div class="wrap">
-    <h2>You get the final say</h2>
-    <p class="intro">After the scan, Clean Cut shows you every word it caught, God, Jesus, Christ and Lord included. Every word starts on Mute. Click any word to keep it before the clean copy is saved, or switch a word everywhere at once.</p>
+    <h2>AI checks every line. You get the final say.</h2>
+    <p class="intro">You don't have to go through the list by hand. Your Mac's own AI reads the unclear lines and decides whether each word really needs muting. Before the clean copy is saved, you see what it muted, what it left in and why, and one click changes any of them.</p>
     <div class="gt">
-      <div class="m"><h3>Mute (the starting choice)</h3><ul><li>Oh my God, look at that!</li><li>For God's sake, close the gate!</li><li>Jesus Christ, not again!</li><li>I swear to God</li></ul></div>
-      <div><h3>Switch to Keep, for example</h3><ul><li>God bless you, son</li><li>Thank God you're here</li><li>I pray to God every night</li><li>Jesus loves you</li></ul></div>
+      <div class="m"><h3>Muted</h3><ul><li>Oh my ***, look at that!</li><li>For ***'s sake, close the gate!</li><li>What the **** was that?</li><li>**** it, I'm late</li></ul></div>
+      <div><h3>Left in</h3><ul><li>God bless you, son</li><li>Thank God you're here</li><li>I pray to God every night</li><li>Oh Lord, that's a big spider</li></ul></div>
     </div>
-    <p class="intro" style="margin-top:22px">Settings let you allow any swear word (the word list stays hidden and starred until you ask to see it; crap and jeez are never muted), mute sexual words and mild ones like &ldquo;frick&rdquo; and &ldquo;freaking&rdquo;, add your own, mute just the word instead of the whole line, and save as MKV or MP4. &ldquo;Dick&rdquo; with a capital D is left alone as a name.</p>
+    <p class="intro" style="margin-top:22px">Settings let you allow any swear word (the word list stays hidden and starred until you ask to see it), add your own, mute just the word instead of the whole line, and save as MKV or MP4. The AI check runs on your Mac and needs macOS 26 or newer with Apple Intelligence turned on. Without it, unclear words are muted.</p>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <h2>Cut whole scenes, too</h2>
+    <p class="intro">Something besides language you don't want in the movie? Type or upload the times, and Clean Cut takes those parts out completely, picture and sound. The subtitles move to match.</p>
+    <div class="gt">
+      <div><h3>You write</h3><ul><li><code>12:30-13:05</code></li><li><code>47:10-48:02</code></li><li><code>1:02:03-1:02:40</code></li></ul></div>
+      <div><h3>You get</h3><ul><li>35 seconds gone</li><li>52 seconds gone</li><li>37 seconds gone</li></ul></div>
+    </div>
+    <p class="intro" style="margin-top:22px">Cutting saves the picture again, so it takes longer than muting alone. Your original movie is never changed.</p>
   </div>
 </section>
 
@@ -285,7 +297,7 @@ var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 
 /* ---- hero: a caption, a blue cut, the word becomes **** and the sound drops ---- */
-var heroLines = [["Oh my ", "God", ", look at the size of that fish!"], ["What the ", "hell", " just happened?"], ["Get that ", "crap", " off the table."]];
+var heroLines = [["Oh, ", "fiddlesticks", ", look at the size of that fish!"], ["What in the ", "flapjack", " just happened?"], ["Get that ", "gobbledygook", " off the table."]];
 var hero = document.getElementById("hero"), cap = document.getElementById("heroCap"), wave = hero.querySelector(".wave"), hi = 0;
 function esc(t){ var d = document.createElement("div"); d.textContent = t; return d.innerHTML; }
 function showLine(){

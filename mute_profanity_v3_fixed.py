@@ -10,7 +10,7 @@ Where the subtitles come from, in order:
 The cleaned copy is saved next to the original as "<Movie Name> (cleaned).mkv".
 It finds the swear words and silences every subtitle line that contains one. Which words
 are muted is set on the app's Settings page (saved in settings.json in Clean Cut's folder;
-see DEFAULT_SETTINGS). Lines with God, Jesus, Christ or Lord are listed after the scan to
+see DEFAULT_SETTINGS). Lines with God, Jesus or Christ are listed after the scan to
 keep or mute (--keep-religious).
 Requires ffmpeg and ffprobe.
 
@@ -95,20 +95,19 @@ RULES = {
     # mild stand-ins: frick, frigging, freaking, effing
     "mild": r"\b(?:fri+ck(?:s|ed|ing|in|in'|en)?|fri+g(?:s|ged|ging|gin|gin')?"
             r"|frea+k(?:ing|in|in')|eff(?:ing|in|in')?)\b",
-    # (crap, jeez and geez are never muted, so they have no rule)
-    # God, Jesus, Christ and Lord: muted unless a line is kept after the scan (see religious_lines)
+    # (crap, jeez, geez and "Oh Lord" are never muted, so they have no rule)
+    # God, Jesus and Christ: muted unless a line is kept after the scan (see religious_lines)
     "god": r"\bgod\b",
     "jesus": r"\b(?:jesus|jeezus)\b",
     "christ": r"\b(?:christ|chris+akes?|christsakes?)\b",
-    "lord": r"\b(?:lord|lordy)\b",
     # already-censored spellings in subtitles: f**k, sh*t, b*tch, a**hole
     "obscured": r"(?<!\w)(?:f[*#@$%]+(?:k\w*|ing)|sh[*#@$%]+t\w*|b[*#@$%]+tch\w*"
                 r"|a[*#@$%]{2}(?:hole)?)(?!\w)",
 }
 
-# God, Jesus, Christ and Lord. They're muted unless you choose to keep a line after the scan
+# God, Jesus and Christ. They're muted unless you choose to keep a line after the scan
 # (the app lists every line they're in so you can decide).
-HOLY_RULES = ("god", "jesus", "christ", "lord")
+HOLY_RULES = ("god", "jesus", "christ")
 _HOLY_RE = re.compile("|".join("(?:%s)" % RULES[n] for n in HOLY_RULES), re.IGNORECASE)
 _DICK_NAME_RE = re.compile(r"Dick")   # capital D, rest lower case: a name (Dick Van Dyke, Moby Dick)
 
@@ -119,7 +118,7 @@ def is_holy(word):
 
 class ProfanityFilter:
     """Finds swear words in a line of text. Works like a regular expression (finditer,
-    search, sub). keep_holy=True leaves God, Jesus, Christ and Lord alone in that line, and
+    search, sub). keep_holy=True leaves God, Jesus and Christ alone in that line, and
     "Dick" with a capital D is left alone as a name when dick_name is on."""
 
     def __init__(self, pattern, dick_name=False):
@@ -127,7 +126,7 @@ class ProfanityFilter:
         self.dick_name = dick_name
 
     def _kept(self, m, text, keep_holy):
-        """keep_holy: True keeps God/Jesus/Christ/Lord in this line; a set of lowercase
+        """keep_holy: True keeps God/Jesus/Christ in this line; a set of lowercase
         words keeps exactly those words (chosen in the app's review step)."""
         word = m.group(0)
         if self.dick_name and _DICK_NAME_RE.fullmatch(word) and not text.isupper():
@@ -154,7 +153,7 @@ class ProfanityFilter:
 
 
 def religious_lines(cues, pattern):
-    """Every subtitle line with God, Jesus, Christ or Lord in it, for the person to keep or mute.
+    """Every subtitle line with God, Jesus or Christ in it, for the person to keep or mute.
     Each: {"i": line number, "start": seconds, "parts": [[text, kind]...], "also": [other
     swear words in the line]}. kind is "holy", "swear" or "" for plain text."""
     out = []
@@ -178,7 +177,7 @@ def religious_lines(cues, pattern):
 def caught_lines(cues, pattern):
     """Every subtitle line with a word the filter caught, for the person to keep or mute word
     by word. Each: {"i": line number, "start": seconds, "parts": [[text, kind]...]}, where
-    kind is "holy" (God, Jesus, Christ, Lord), "swear", or "" for plain text."""
+    kind is "holy" (God, Jesus, Christ), "swear", or "" for plain text."""
     out = []
     for i, (start, end, text) in enumerate(cues):
         found = pattern.finditer(text)
@@ -198,7 +197,7 @@ def caught_lines(cues, pattern):
 
 def kept_lines(cues, keep):
     """keep: chosen in the app, [[line number, line text, [words to keep]], ...] (or the older
-    [[line number, line text]], which keeps God/Jesus/Christ/Lord). Returns {line number: what
+    [[line number, line text]], which keeps God/Jesus/Christ). Returns {line number: what
     to keep} for lines whose text still matches, so a list made for other subtitles can't
     keep the wrong lines."""
     good = {}
@@ -220,6 +219,267 @@ def _kept_in(keep, i):
     if isinstance(keep, dict):
         return keep.get(i, False)
     return i in keep
+
+
+# --------------------------------------------------------------------------
+# Does each caught word really need muting?
+# Clear phrases are settled by the rules below ("thank God" stays, "oh my God" goes). The
+# unclear ones go to the Mac's own AI (Apple Intelligence, through the small cleancut-judge
+# helper), which reads the line and its neighbours. When in doubt, the word is muted.
+# --------------------------------------------------------------------------
+JUDGE_SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cleancut_judge.swift")
+_G = r"(?:god|jesus|christ)"
+
+
+def _rx(*parts):
+    return re.compile("|".join("(?:%s)" % p for p in parts), re.IGNORECASE)
+
+
+HOLY_KEEP = _rx(r"\bthank(?:s be to|ing|ed|s)?\s+(?:you,?\s+)?(?:the good |my )?" + _G + r"\b", r"\bdear god,? (?:please|we|i) (?:watch|bless|help|protect|thank|pray|ask|come)\b", r"\bdear god,? (?:watch over|bless|thank you)\b", r"\b(?:may )?god\s+(?:please\s+)?(?:bless|rest|save the|willing|forbid)\w*",
+                r"\bgod[- ]given\b", r"\b(?:pray|prays|prayed|praying|prayers?|praise|worship\w*)\s+(?:to\s+|for\s+)?" + _G + r"\b",
+                r"\b(?:believes?|believed|trust|faith)\s+in\s+" + _G + r"\b", r"\bgod of\b", r"\bin god we trust\b",
+                r"\bman of god\b", r"\b(?:child|children|son|house|word|hand|will|act|grace|kingdom|love) of god\b(?!,)",
+                r"\b(?:god|jesus|christ) (?:loves?|died|made|created|is (?:good|great|with|love|watching))\b")
+HOLY_MUTE = _rx(r"\b(?:oh|ah|aw|my|good|dear|sweet|holy|great|almighty)[ ,]+(?:my |dear |sweet |good )?" + _G + r"\b(?! (?:bless|willing|forbid|is|loves|save))",
+                r"\bfor (?:the love of )?" + _G + r"(?:['\u2019]?s)?(?: sakes?)?\b(?=.{0,3}(?:sake|[,.!?]|$))|\bfor " + _G + r"['\u2019]?s sakes?\b", r"\bfor the love of " + _G + r"\b",
+                r"\bchris+t?akes?\b", r"\b(?:swear|honest) to " + _G + r"\b", r"\bgod (?:knows|damn|awful)\b",
+                r"\bjesus[, ]+(?:h\.? )?(?:christ|mary|god)\b(?=[,.!?]|$| almighty| and joseph)", r"\bchrist almighty\b",
+                r"(?:^|[.!?\u2026\-]\s*)" + _G + r"\s*(?:[,.!?\u2026]|-|$)")
+HOLY_START = _rx(r"(?:^|[.!?\u2026\-,]\s*)" + _G + r" (?=(?:it['\u2019]?s|that['\u2019]?s|what|why|who|how|where|when|i|i['\u2019]?m|you|we|he['\u2019]?s|she['\u2019]?s|they|this|look|no|yes|shut|stop|get)\b)")
+HOLY_PLACE = _rx(r"\bbaby jesus\b", r"\bjesus christ (?:is|was|died|rose|loves|our)\b", r"\b(?:bible|scripture|gospels?) .{0,25}\b" + _G + r"\b")
+HELL_KEEP = _rx(r"\bheaven(?:,)? (?:and|or|nor|to|from) hell\b", r"\bhell (?:and|or) heaven\b",
+                r"\b(?:gates?|king|lord|ruler|fires?|flames?|depths|pits?|demons?|circles?|mouth) of hell\b", r"\bhell is (?:empty|real)\b",
+                r"\b(?:demons?|devils?|sinners?|souls?) .{0,25}\bhell\b")
+HELL_MUTE = _rx(r"\b(?:the|bloody|holy|oh|like|as|to|a|one) hell(?: out| of an?| yeah)?\b(?<!to hell and back)(?=.{0,3}(?:out|up|is|are|was|were|am|did|do|does|you|he|she|we|they|it|this|that|of|with|yeah|no|yes|[,.!?]|$))",
+                r"\b(?:what|who|where|when|why|how|which) (?:in )?(?:the )?hell\b", r"\bget the hell\b", r"\bgo to hell\b", r"\blike hell\b", r"\bas hell\b",
+                r"\bhell[ ,]+(?:yeah|yes|no|of an?)\b", r"\bhelluva\b", r"(?:^|[.!?]\s*)hell[,!.]", r"\b(?:hurts?|scared?|beat|knock\w*) .{0,12}\bhell\b")
+# Words with an innocent meaning only next to one of these; otherwise they're swearing.
+INNOCENT_NEAR = {
+    "bitch": r"\b(?:pupp(?:y|ies)|litter|kennel|breed\w*|female dog)\b",
+    "bastard": r"\b(?:king|queen|heir|inherit\w*|throne|born|illegitimate|wedlock|bastard (?:son|child|daughter))\b",
+    "whore": r"\b(?:babylon|bible|scripture|brothel)\b",
+    "dick": r"\b(?:private dick|detective|moby)\b",
+    "pussy": r"\b(?:cat|kitty|kitten|willow|pussy ?cat)\b",
+    "ass": r"\b(?:donkey|mule|ox|stable|rode|carried|saddle|bible|scripture|wild ass)\b",
+    "brit": r"\b(?:needle|thorn|finger|skin|ears?|cactus|spindle)\b",
+    "damn": r"\b(?:souls?|eternal\w*|church|curse|witch|hell|sinners?|the damned)\b",
+}
+INNOCENT_NEAR = {k: re.compile(v, re.IGNORECASE) for k, v in INNOCENT_NEAR.items()}
+_RULE_RE = {k: re.compile(v, re.IGNORECASE) for k, v in RULES.items()}
+
+
+def quick_verdict(word, before, line, after, at):
+    """(mute?, reason) when a rule settles it, or None when the AI should look.
+    at: where the word starts in line."""
+    near = before[-60:] + " " + line + " " + after[:60]
+    a = len(before[-60:]) + 1 + at
+    b = a + len(word)
+
+    def around(rx):   # the phrase has to include this very word
+        return any(m.start() < b and m.end() > a for m in rx.finditer(near))
+    if is_holy(word):
+        if around(HOLY_KEEP):
+            return False, "said in faith or thanks"
+        if around(HOLY_PLACE):
+            return False, "talking about faith"
+        if around(HOLY_MUTE) or around(HOLY_START):
+            return True, "used as an exclamation"
+        return None
+    if _RULE_RE["hell"].fullmatch(word):
+        if around(HELL_KEEP) and not re.search(r"\b(?:the|go to) $", near[:a], re.IGNORECASE):
+            return False, "means the place"
+        return (True, "used as a swear") if around(HELL_MUTE) else None
+    if re.fullmatch(r"cocks?", word, re.IGNORECASE):
+        return None
+    for rule, rx in INNOCENT_NEAR.items():
+        if _RULE_RE[rule].fullmatch(word):
+            plain = re.fullmatch(r"(?:bitch(?:es)?|bastards?|whores?|dicks?|puss(?:y|ies)|ass(?:es)?|pricks?|damned)",
+                                 word, re.IGNORECASE)
+            insult = re.search(r"(?:son of an?|\b(?:my|your|his|her|their|our|you|ya|dumb|stupid|little|kick|[,!]))\s*$", near[:a], re.IGNORECASE)
+            if plain and rx.search(near) and not insult:
+                return None
+            return True, "always a swear"
+    return True, "always a swear"
+
+
+def find_judge():
+    """The AI line checker: shipped in the app, or built once from cleancut_judge.swift."""
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cleancut-judge")
+    if os.access(here, os.X_OK):
+        return here
+    built = os.path.join(CLEANCUT_HOME, "cleancut-judge")
+    if os.access(built, os.X_OK) and (not os.path.isfile(JUDGE_SOURCE)
+                                      or os.path.getmtime(built) >= os.path.getmtime(JUDGE_SOURCE)):
+        return built
+    if os.path.isfile(JUDGE_SOURCE) and shutil.which("swiftc"):
+        os.makedirs(CLEANCUT_HOME, exist_ok=True)
+        try:
+            run(["swiftc", "-O", "-parse-as-library", "-target", "arm64-apple-macos13.0", JUDGE_SOURCE, "-o", built])
+            return built
+        except subprocess.CalledProcessError:
+            pass
+    return None
+
+
+def judge_lines(cues, pattern, progress=None):
+    """Decide mute or keep for every caught word. Returns ({line number: {word: {"keep": bool,
+    "why": text, "by": "rule" or "ai"}}}, note), where note says if the AI couldn't be used."""
+    out, ask = {}, []
+    for i, (_, _, text) in enumerate(cues):
+        before = cues[i - 1][2] if i else ""
+        after = cues[i + 1][2] if i + 1 < len(cues) else ""
+        for m in pattern.finditer(text):
+            word = m.group(0)
+            v = quick_verdict(word, before, text, after, m.start())
+            if v is None:
+                ask.append({"id": len(ask), "i": i, "word": word, "line": text, "before": before, "after": after})
+                v = (True, "not checked, so muted to be safe")
+            _add_verdict(out, i, word, not v[0], v[1], "rule")
+    note, answers = "", {}
+    if ask:
+        judge, proc = find_judge(), None
+        if not judge:
+            note = "the AI checker isn't available on this Mac"
+        else:
+            cbk = getattr(_WATCH, "callback", None)
+            try:
+                with tempfile.TemporaryFile("w+", encoding="utf-8") as f:
+                    f.write("".join(json.dumps(a) + "\n" for a in ask))
+                    f.seek(0)
+                    proc = subprocess.Popen([judge], stdin=f, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                            text=True, encoding="utf-8", errors="replace", start_new_session=True)
+                    if cbk:
+                        cbk(proc)
+                    for line in proc.stdout:
+                        try:
+                            r = json.loads(line)
+                        except ValueError:
+                            continue
+                        if "unavailable" in r:
+                            note = r["unavailable"]
+                            break
+                        answers[r.get("id")] = r
+                        if progress:
+                            progress(len(answers), len(ask))
+                    proc.stdout.close()
+                    proc.wait()
+            except OSError:
+                note = "the AI checker needs a Mac with Apple silicon"
+            finally:
+                if cbk:
+                    cbk(None)
+    unsure = {}
+    for a in ask:
+        r = answers.get(a["id"]) or {}
+        slot = unsure.setdefault((a["i"], a["word"].lower()), [])
+        if re.search(r"surprise|shock|exclam|annoy|frustrat|anger|discomfort|disbelief|emphasi|insult|curs(?:e|ing)|slang",
+                     str(r.get("why") or ""), re.IGNORECASE):
+            r["mute"] = True   # its own reason says it's an exclamation or an insult
+        slot.append((r.get("mute") is False, str(r.get("why") or "").strip()[:120]) if "mute" in r else (False, None))
+    for (i, word), got in unsure.items():
+        d = out[i][word]
+        if any(w is None for _, w in got):
+            d.update(keep=False, why="the AI couldn't tell, so muted to be safe", by="ai")
+        elif d.get("fixed"):
+            continue
+        else:
+            d.update(keep=all(k for k, _ in got), why=next((w for k, w in got if not k), got[0][1]), by="ai")
+    for words in out.values():
+        for d in words.values():
+            d.pop("fixed", None)
+    return out, note
+
+
+def _add_verdict(out, i, word, keep, why, by):
+    """The same word twice in a line: it's kept only if it's fine both times."""
+    words = out.setdefault(i, {})
+    unsure = why.startswith("not checked")
+    old = words.get(word.lower())
+    if old is None or (old["keep"] and not keep):
+        words[word.lower()] = {"keep": keep, "why": why, "by": by, "fixed": not keep and not unsure}
+    elif not keep and not unsure:
+        old.update(keep=False, why=why, by=by, fixed=True)
+
+
+# --------------------------------------------------------------------------
+# Cutting whole scenes out, from timestamps like 12:30-13:05
+# --------------------------------------------------------------------------
+_CUT_RE = re.compile(r"(\d+(?::\d{1,2}){1,2}(?:[.]\d+)?)\s*(?:-+>?|\u2013|\u2014|to|until)\s*(\d+(?::\d{1,2}){1,2}(?:[.]\d+)?)", re.IGNORECASE)
+
+
+def parse_cuts(text):
+    """"12:30-13:05" (minutes:seconds) or "1:02:03-1:02:40" (hours too), one per line or
+    separated by commas; words after a time are ignored as notes. Returns merged [[start, end]].
+    Raises ValueError with a plain message for anything it can't read."""
+    def sec(t):
+        parts = t.split(":")
+        if any(float(p) >= 60 for p in parts[1:]):
+            raise ValueError("%s isn't a real time: seconds go up to 59." % t)
+        n = 0.0
+        for p in parts:
+            n = n * 60 + float(p)
+        return n
+    cuts = []
+    for line in re.split(r"[\n\r]+", str(text or "")):
+        line = line.strip().strip("\ufeff").strip()
+        if not line or line.startswith("#"):
+            continue
+        for piece in re.split(r"[,;]", line):
+            piece = piece.strip()
+            found = list(_CUT_RE.finditer(piece))
+            if not found:
+                if re.search(r"\d+:\d", piece) or piece == line:
+                    raise ValueError("Couldn't read \u201c%s\u201d. Write each one like 12:30-13:05." % piece[:60])
+                continue
+            if len(re.findall(r"\d+(?::\d{1,2})+", piece)) != 2 * len(found):
+                raise ValueError("Couldn't read \u201c%s\u201d. Write each one like 12:30-13:05." % piece[:60])
+            for m in found:
+                a, b = sec(m.group(1)), sec(m.group(2))
+                if b <= a:
+                    raise ValueError("%s ends before it starts." % m.group(0))
+                cuts.append((a, b))
+    return merge(cuts)
+
+
+def fit_cuts(cuts, duration):
+    """Cuts checked against the movie's length."""
+    for a, b in cuts:
+        if duration and a >= duration:
+            raise ValueError("%s is past the end of the movie (%s)." % (fmt_ts(a)[:8], fmt_ts(duration)[:8]))
+    cuts = [[a, min(b, duration) if duration else b] for a, b in cuts]
+    if duration and sum(b - a for a, b in cuts) > duration - 1:
+        raise ValueError("Those timestamps would cut the whole movie.")
+    return cuts
+
+
+def shift_time(t, cuts):
+    """Where moment t of the original lands once the cuts are taken out."""
+    return t - sum(min(b, t) - a for a, b in cuts if a < t)
+
+
+def cut_cues(cues, cuts):
+    """Subtitles for the cut movie: moved earlier, and lines that were cut dropped."""
+    out = []
+    for a, b, text in cues:
+        a2, b2 = shift_time(a, cuts), shift_time(b, cuts)
+        if b2 - a2 > (0.15 if cuts else -1):
+            out.append((a2, b2, text))
+    return out
+
+
+def video_encoder(v, size, duration):
+    """Cutting means saving the picture again (the Mac's video chip does it). Same kind of
+    video as the original, at a bit more than its bitrate, so it looks the same."""
+    deep = "10" in (v.get("pix_fmt") or "") or "12" in (v.get("pix_fmt") or "")
+    hevc = deep or v.get("codec_name") not in ("h264", "mpeg4", "mpeg2video")
+    try:
+        rate = float(v.get("bit_rate") or 0) or 8.0 * size / duration
+    except (TypeError, ValueError, ZeroDivisionError):
+        rate = 8e6
+    rate = int(min(60e6, max(2.5e6, rate * 1.3)))
+    out = (["-c:v", "hevc_videotoolbox", "-tag:v", "hvc1"] + (["-profile:v", "main10", "-pix_fmt", "p010le"] if deep
+           else ["-pix_fmt", "yuv420p"])) if hevc else ["-c:v", "h264_videotoolbox", "-profile:v", "high", "-pix_fmt", "yuv420p"]
+    return out + ["-b:v", str(rate), "-maxrate", str(rate * 2), "-bufsize", str(rate * 2), "-allow_sw", "1"]
 
 
 TIME_RE = re.compile(
@@ -1320,7 +1580,7 @@ def _whole_word(words):
 # --------------------------------------------------------------------------
 # Settings (the app's Settings page writes these; the command line reads them too)
 # --------------------------------------------------------------------------
-# What each word rule covers, for the Settings page. God, Jesus, Christ and Lord are set
+# What each word rule covers, for the Settings page. God, Jesus and Christ are set
 # line by line after each scan (religious_lines).
 # Shown starred in Settings, so the words aren't spelled out.
 WORD_LABELS = [
@@ -1545,6 +1805,8 @@ def main():
     ap.add_argument("--skip-words", help="built-in filter rules to switch off, comma separated. Rules: " + ", ".join(RULES))
     ap.add_argument("--reencode", action="store_true",
                     help="re-encode video to H.264 for max compatibility (slower)")
+    ap.add_argument("--cut", metavar="TIMES", default="",
+                    help="cut these stretches out of the movie, e.g. 12:30-13:05,1:02:03-1:02:40 (or a text file of them)")
     ap.add_argument("--dry-run", action="store_true",
                     help="list matches and exit without encoding")
     args = ap.parse_args()
@@ -1675,6 +1937,13 @@ def main():
         say("Using subtitle track %d: %s" % (sub_index, subs[sub_index]["label"]))
 
     duration = media_duration(args.input)
+    try:
+        if os.path.isfile(args.cut):
+            with open(args.cut, encoding="utf-8-sig", errors="replace") as f:
+                args.cut = f.read()
+        cuts = fit_cuts(parse_cuts(args.cut), duration)
+    except ValueError as exc:
+        sys.exit(str(exc))
     with tempfile.TemporaryDirectory() as tmp:
         say("STAGE: Reading the subtitle track")
         srt_in = args.srt or os.path.join(tmp, "chosen_subs.srt")
@@ -1705,8 +1974,8 @@ def main():
         for start, end, token in hits:
             say("  %9.2f -> %9.2f  %s" % (start, end, token))
 
-        if args.dry_run or not hits:
-            if not hits:
+        if args.dry_run or not (hits or cuts):
+            if not (hits or cuts):
                 say("Nothing to mute. Squeaky clean already.")
             return
 
@@ -1714,15 +1983,47 @@ def main():
         mute = ",".join(
             "volume=0:enable='between(t,%.3f,%.3f)'" % (start, end) for start, end in intervals
         )
-        graph = "[0:a:%d]%s[a0]" % (audio_index, mute)
+        # Only real video tracks: rips often hide a logo or cover picture as a second "video"
+        # track (an attached JPEG), which confuses players if it's copied over.
+        videos = []
+        for k, v in enumerate(s for s in streams if s.get("codec_type") == "video"):
+            tags = {key.lower(): val for key, val in (v.get("tags") or {}).items()}
+            if (v.get("disposition") or {}).get("attached_pic") or "filename" in tags or "mimetype" in tags \
+                    or v.get("codec_name") in ("mjpeg", "png", "bmp", "gif"):
+                continue
+            videos.append((k, v))
+        if cuts:
+            videos = videos[:1]
+            say("Cutting %d stretch(es), %.1f seconds." % (len(cuts), sum(b - a for a, b in cuts)))
+            keeps, at = [], 0.0
+            for a, b in cuts:
+                if a - at > 0.05:
+                    keeps.append((at, a))
+                at = b
+            if not duration or duration - at > 0.05:
+                keeps.append((at, None))
+            n = len(keeps)
+            # Sound: muted first (in the original's time), then the kept pieces joined up.
+            graph = "[0:a:%d]aresample=async=1:first_pts=0%s,asplit=%d%s;\n" % (
+                audio_index, "," + mute if mute else "", n, "".join("[s%d]" % k for k in range(n)))
+            for k, (a, b) in enumerate(keeps):
+                graph += "[s%d]atrim=start=%.3f%s,asetpts=PTS-STARTPTS[p%d];\n" % (
+                    k, a, ":end=%.3f" % b if b is not None else "", k)
+            graph += "%sconcat=n=%d:v=0:a=1[a0]" % ("".join("[p%d]" % k for k in range(n)), n)
+            for k, v in videos:
+                gone = "+".join("gte(t,%.3f)*lt(t,%.3f)" % (a, b) for a, b in cuts)
+                back = "".join("-gte(T,%.3f)*%.3f/TB" % (a, b - a) for a, b in cuts)
+                graph += ";\n[0:v:%d]select='not(%s)',setpts='PTS%s'[v0]" % (k, gone, back)
+        else:
+            graph = "[0:a:%d]%s[a0]" % (audio_index, mute)
         graph_file = os.path.join(tmp, "filter.txt")
         with open(graph_file, "w", encoding="utf-8") as f:
             f.write(graph)
 
         say("STAGE: Preparing subtitle tracks")
         full_srt = os.path.join(tmp, "full_movie_clean_subs.srt")
-        write_srt([(a, b, censor(text, pattern, keep.get(i, False))) for i, (a, b, text) in enumerate(full_cues)],
-                  full_srt)
+        write_srt(cut_cues([(a, b, censor(text, pattern, keep.get(i, False)))
+                            for i, (a, b, text) in enumerate(full_cues)], cuts), full_srt)
 
         # Safety track: ONLY the lines that contain a swear word, with the word starred out
         # and the rest of the line intact.
@@ -1736,6 +2037,10 @@ def main():
                 seen.add(cue)
                 safety_cues.append((a, b, cue[2]))
         context_srt = os.path.join(tmp, "profanity_only_safety_subs.srt")
+        if cuts:
+            safety_cues = cut_cues(safety_cues, cuts)
+        if not safety_cues:   # a track can't be empty: one blank line at the very start
+            safety_cues = [(0.0, 0.1, "\u200b")]
         write_srt(safety_cues, context_srt)
         say("Safety subtitle track will contain %d line(s) with swear words; each keeps its "
             "surrounding words and stars out the swear word." % len(safety_cues))
@@ -1750,16 +2055,9 @@ def main():
         is_mp4 = output.lower().endswith((".mp4", ".m4v", ".mov"))
         cmd = ["ffmpeg", "-y", "-i", args.input, "-i", full_srt, "-i", context_srt,
                script_flag(), graph_file]
-        # Only real video tracks: rips often hide a logo or cover picture as a second "video"
-        # track (an attached JPEG), which confuses players if it's copied over.
-        videos, has_video = [s for s in streams if s.get("codec_type") == "video"], False
-        for k, v in enumerate(videos):
-            tags = {key.lower(): val for key, val in (v.get("tags") or {}).items()}
-            if (v.get("disposition") or {}).get("attached_pic") or "filename" in tags or "mimetype" in tags \
-                    or v.get("codec_name") in ("mjpeg", "png", "bmp", "gif"):
-                continue
-            cmd += ["-map", "0:v:%d" % k]
-            has_video = True
+        has_video = bool(videos)
+        for k, v in videos:
+            cmd += ["-map", "[v0]" if cuts else "0:v:%d" % k]
         cmd += ["-map", "[a0]", "-map", "1:0", "-map", "2:0"]
         # The movie's own subtitle tracks are never copied: the clean copy has only our two.
         if not is_mp4:
@@ -1780,11 +2078,13 @@ def main():
             cmd += ["-disposition:v", "0", "-disposition:v:0", "default"]
         vcodec = (["-c:v", "libx264", "-crf", "18", "-preset", "medium",
                    "-pix_fmt", "yuv420p"] if args.reencode else ["-c:v", "copy"])
+        if cuts and videos and not args.reencode:
+            vcodec = video_encoder(videos[0][1], os.path.getsize(args.input), duration)
         cmd += vcodec + ["-c:a", "aac", "-profile:a", "aac_low", "-b:a", "192k",
-                         "-ar", "48000", "-ac", "2", "-map_metadata", "0", "-map_chapters", "0",
+                         "-ar", "48000", "-ac", "2", "-map_metadata", "0", "-map_chapters", "-1" if cuts else "0",
                          "-metadata", "title=" + os.path.splitext(os.path.basename(output))[0]]
         if duration is not None:
-            cmd += ["-t", "%.3f" % duration]
+            cmd += ["-t", "%.3f" % (duration - sum(b - a for a, b in cuts))]
         # ffmpeg progress is parsed by the UI to show movie-time progress and ETA.
         cmd += ["-stats", output]
 

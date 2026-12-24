@@ -21,21 +21,44 @@ the movie's name, to IMDb's title search, so the cleaned copy gets the movie's o
    2. **A subtitle file** that goes with the movie (see below).
    3. **Made from the audio:** see below. This is the last resort because it's the slowest.
 3. It scans the subtitles for swear words.
-4. It shows you every word it caught, so you can keep any of them (see below).
+4. AI checks which of them really need muting, and you can change any choice (see below).
 5. Each subtitle line that contains a swear word is silenced for as long as it is on screen.
 6. A new file, `<Movie Name> (cleaned).mkv` (or `.mp4`, see Settings), is saved next to the original. The video isn't
-   re-encoded, so quality is unchanged and it finishes quickly.
+   re-encoded (unless you cut scenes), so quality is unchanged and it finishes quickly.
 
 MKV files play in VLC, IINA, Infuse, Plex and most TVs, but not in QuickTime Player.
 
-## Checking the words before saving
+## The AI check
 
-After the scan, Clean Cut shows every line with a word it caught, God, Jesus, Christ
-(including "Chrissake") and Lord included, with each caught word as a button. **They all start on
-Mute.** Click a word to keep it, or click a word in the row at the top to switch it everywhere
-(Mute all and Keep all work too). Then click **Save the clean copy**. A kept word isn't starred
-out in the subtitles, and a line with only kept words isn't silenced. If a line also has a word
-you left on Mute, the line still goes silent. "Jeez", "Geez" and "crap" are never muted.
+Not every caught word needs muting ("Thank God you're here" is fine), so Clean Cut decides for you:
+
+- Clear cases are settled by built-in rules: strong swears are always muted, "oh my God" is muted,
+  "thank God" and "God bless you" are left in. "Oh Lord", "jeez" and "crap" are never muted.
+- Unclear lines go to your Mac's own AI (Apple Intelligence), which reads the line and the ones
+  around it. Nothing leaves your Mac. If it can't tell, the word is muted.
+
+Then you see every caught line in two groups, **Left in** and **Muted**, each with the reason. Save
+straight away, or click any word to change it (a word in the top row switches everywhere). If a
+line has a word left on Mute, the whole line still goes silent.
+
+The AI can make mistakes, so a quick look at the **Left in** group is worthwhile. It needs an Apple
+silicon Mac with macOS 26 or newer and Apple Intelligence turned on. Without it, unclear words are
+muted and the app says so.
+
+## Cutting scenes out
+
+Before you press **Clean this movie**, open **Cut scenes out** and type the times, or upload a text
+file of them, one per line:
+
+```
+12:30-13:05
+1:02:03-1:02:40
+```
+
+`12:30` means 12 minutes 30 seconds; use the original movie's times. Those parts are removed,
+picture and sound, and the subtitles move to match. Cutting works even if the movie has no swear
+words. It has to save the picture again, so it takes longer, and chapter marks are left out.
+HDR movies stay 10-bit, but Dolby Vision extras are lost.
 
 ## Using your own subtitle file
 

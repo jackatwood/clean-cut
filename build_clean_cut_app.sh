@@ -151,6 +151,15 @@ if [ -f "$OCR_SRC" ]; then
   fi
 fi
 
+# The AI line checker (uses Apple Intelligence; needs macOS 26 or newer to run).
+JUDGE_SRC="$DIR/cleancut_judge.swift"
+cp "$JUDGE_SRC" "$RES/cleancut_judge.swift"
+if command -v swiftc >/dev/null 2>&1; then
+  say "Building the AI line checker ..."
+  swiftc -O -parse-as-library -target arm64-apple-macos13.0 "$JUDGE_SRC" -o "$RES/cleancut-judge" 2>/dev/null \
+    || say "Couldn't build the AI line checker; unclear words will be muted."
+fi
+
 # Optional custom icon: put a square clean_cut_icon.png next to this builder.
 (
   if [ -f "$LOGO" ]; then

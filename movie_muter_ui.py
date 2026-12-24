@@ -48,7 +48,7 @@ INSTALL_WHISPER = ("Reinstall Clean Cut from https://jackatwood.github.io/clean-
 STATE_FILE = os.path.join(APP_DIR, "server.json")
 LEAD_PAD = 0.60  # subtitle timing only says roughly when a word is spoken,
 TAIL_PAD = 0.50  # so mute a little early and a little late
-VERSION = "5.5"
+VERSION = "6.0"
 
 DEFAULT_OPTS = {"preview": False}
 ACTIVE = ("probing", "queued", "scanning", "encoding")   # working right now
@@ -129,6 +129,8 @@ class Job(object):
         self.settings = None    # the Settings page's choices, fixed when the movie starts
         self.sidecars = []      # subtitle files that go with the movie
         self.religious = []     # lines with God / Jesus / Christ, for the person to keep or mute
+        self.ai_note = ""       # why the AI couldn't check, if it couldn't
+        self.cuts = []          # [start, end] of each stretch to cut out of the movie
         self.keep = []          # [line number, text] of the lines they chose to keep
         self.cue_list = []
         self.export_next = False   # scanned and reviewed: export when the worker gets to it
@@ -179,6 +181,8 @@ class Job(object):
             "track": self.track_desc,
             "sub_note": self.sub_note,
             "religious": self.religious,
+            "ai_note": self.ai_note,
+            "cuts": self.cuts,
             "kept": [k[0] for k in self.keep],
             "whole_line": bool(self.settings["whole_line"]) if self.settings else True,
             "fallback": self.fallback,
@@ -321,7 +325,7 @@ def add_sub_file(job, path):
     return {"i": -10 - k, "label": "File: " + sidecar_label(job, path)}
 
 
-def start_job(job, audio, sub):
+def start_job(job, audio, sub, cuts=""):
     """The person picked their tracks: queue the movie. Returns an error message or ''."""
     with LOCK:
         if job is None or job.status != "choose":
@@ -342,6 +346,12 @@ def start_job(job, audio, sub):
             return "That subtitle file isn't available."
         if sub == -1 and not core().find_whisper():
             return core().WHISPER_MISSING
+        try:
+            job.cuts = core().parse_cuts(cuts)
+            if job.cuts:
+                job.cuts = core().fit_cuts(job.cuts, core().media_duration(job.path))
+        except ValueError as exc:
+            return str(exc)
         job.generate = (sub == -1)
 
         def plain(label):
@@ -504,6 +514,11 @@ def scan(job):
         raise UserError("Those subtitles have no readable lines.",
                         "Remove this movie, add it again, and try different subtitles.")
 
+    if job.cuts:
+        try:
+            job.cuts = c.fit_cuts(job.cuts, c.media_duration(job.path))
+        except ValueError as exc:
+            raise UserError("Check the timestamps to cut.", str(exc))
     job.stage = "Finding swear words"
     job.percent = 4.0
     job.settings = c.load_settings()
@@ -513,7 +528,17 @@ def scan(job):
     job.religious = c.caught_lines(cues, pattern)   # every caught word, for the review step
     for r in job.religious:
         r["text"] = cues[r["i"]][2]
-    job.keep = []
+    def checked(done, total):
+        checkpoint(job)
+        job.stage = "AI is checking the unclear lines: %d of %d" % (done, total)
+    if job.religious:
+        job.stage = "Checking which words really need muting"
+        verdicts, job.ai_note = c.judge_lines(cues, pattern, checked)
+        checkpoint(job)
+        for r in job.religious:
+            r["ai"] = verdicts.get(r["i"], {})
+    job.keep = [[r["i"], r["text"], [w for w, d in r["ai"].items() if d["keep"]]] for r in job.religious
+                if any(d["keep"] for d in r["ai"].values())]
     work_out_mutes(job, c, pattern)
     try:
         job.duration = c.media_duration(job.path) or (cues[-1][1] if cues else 0.0)
@@ -599,6 +624,7 @@ def encode(job):
     keep_file = os.path.join(APP_DIR, "job-%s-keep.json" % job.id)
     with open(keep_file, "w", encoding="utf-8") as f:
         json.dump(job.keep, f)
+    duration = max(0.0, duration - sum(b - a for a, b in job.cuts))
     checkpoint(job)
     engine = [sys.executable, "--engine"] if FROZEN else [sys.executable, CORE_PATH]
     cmd = engine + [job.path, "-o", out, "--settings", snap,
@@ -606,6 +632,8 @@ def encode(job):
            "--audio-track", str(job.audio_track),
            "--lead-pad", str(LEAD_PAD), "--tail-pad", str(TAIL_PAD)]
     cmd += ["--srt", job.srt_path] if job.srt_path else ["--subtitle-track", str(job.sub_track)]
+    if job.cuts:
+        cmd += ["--cut", ",".join("%s-%s" % tuple(c.fmt_ts(t).replace(",", ".") for t in cut) for cut in job.cuts)]
     job.status = "encoding"
     job.stage = "Starting export and preparing subtitle tracks"
     job.percent = 5.0
@@ -720,7 +748,7 @@ def run_job(job):
                 job.status = "review"
                 job.stage = "Check the words Clean Cut caught"
                 return
-        if not job.hits:
+        if not job.hits and not job.cuts:
             job.nothing = True
             job.status = "done"
             return
@@ -1018,7 +1046,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": False})
             return self._json({"ok": True, "option": add_sub_file(job, picked)})
         if path == "/api/start":
-            err = start_job(find_job(body.get("id")), body.get("audio"), body.get("sub"))
+            err = start_job(find_job(body.get("id")), body.get("audio"), body.get("sub"), body.get("cuts") or "")
             return self._json({"ok": not err, "error": err})
         if path == "/api/cancel":
             job = find_job(body.get("id"))
@@ -1271,6 +1299,13 @@ select{appearance:none;width:100%;background:var(--screen) url("data:image/svg+x
 .acts:empty{display:none}
 .foot{margin-top:44px;color:var(--dim);font-size:13px}
 /* ---- God / Jesus / Christ review ---- */
+.cuts{grid-column:1/-1;border-top:1px solid var(--rule);padding-top:14px}
+.cuts summary{cursor:pointer;font-weight:600;font-size:14.5px}
+.cuts textarea{width:100%;box-sizing:border-box;min-height:84px;margin:4px 0 8px;padding:10px 12px;border-radius:10px;border:1px solid var(--rule);
+  background:var(--night);color:var(--ink);font:500 15px/1.6 ui-monospace,Menlo,monospace;resize:vertical}
+.cuts textarea:focus-visible{outline:2px solid var(--cut);outline-offset:1px}
+.cuts .note{margin:8px 0}
+.rv-group{font-weight:650;font-size:14px;color:var(--ink);margin:16px 0 2px}
 .review{margin-top:16px;border:1px solid var(--rule);border-radius:14px;padding:16px 18px;background:var(--screen)}
 .rv-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
 .rv-head b{font-family:var(--display);font-size:20px;font-weight:700}
@@ -1360,7 +1395,7 @@ body.in-settings #drop, body.in-settings #listHead, body.in-settings #jobs, body
 
     <div class="card">
       <div class="card-head"><h3>Words to mute</h3></div>
-      <p class="card-note" id="wordsNote">Every swear word is muted. After each scan you see every word Clean Cut caught (God, Jesus, Christ and Lord too) and can keep any of them.</p>
+      <p class="card-note" id="wordsNote">Every swear word is muted. After each scan you see every word Clean Cut caught (God, Jesus and Christ too) and can keep any of them.</p>
       <button class="btn quiet" type="button" id="toggleWords">Show the word list</button>
       <div id="wordList" hidden>
         <div class="bulk" style="margin:14px 0 4px"><button class="link" data-bulk="words:mute">Mute all</button><button class="link" data-bulk="words:allow">Allow all</button></div>
@@ -1505,6 +1540,21 @@ function buildPicker(n, j){
   field("Audio", "pick-audio", j.audio_options, j.audio_default);
   field("Subtitles", "pick-sub", j.sub_options, j.sub_default);
   var hint = document.createElement("p"); hint.className = "note gen-hint"; n.pick.appendChild(hint);
+  var cuts = document.createElement("details"); cuts.className = "cuts";
+  cuts.innerHTML = '<summary>Cut scenes out (optional)</summary>' +
+    '<p class="note">Anything else you don’t want in the movie? Type its start and end time, one per line. Those parts are removed completely, picture and sound.</p>' +
+    '<textarea class="cut-times" spellcheck="false" aria-label="Timestamps to cut" placeholder="12:30-13:05&#10;1:02:03-1:02:40"></textarea>' +
+    '<button type="button" class="btn quiet cut-file">Upload a text file</button><input type="file" accept=".txt,.csv,text/plain" hidden>' +
+    '<p class="note">12:30 means 12 minutes 30 seconds. Use the original movie’s times. Cutting has to save the picture again, so it takes longer.</p>';
+  n.pick.appendChild(cuts);
+  var cutFile = cuts.querySelector("input"), cutText = cuts.querySelector("textarea");
+  cuts.querySelector(".cut-file").addEventListener("click", function(){ cutFile.click(); });
+  cutFile.addEventListener("change", function(){
+    var f = cutFile.files[0]; if(!f) return;
+    if(f.size > 200000){ toast("That file is too big to be a list of timestamps.", true); cutFile.value = ""; return; }
+    f.text().then(function(t){ cutText.value = (cutText.value.trim() ? cutText.value.trim() + "\n" : "") + t.trim(); });
+    cutFile.value = "";
+  });
   var sel = n.pick.querySelector(".pick-sub");
   function showHint(){
     var v = sel.value, t = "";
@@ -1563,8 +1613,12 @@ function buildReview(n, j){
   n.review.innerHTML =
     '<div class="rv-head"><b>Clean Cut caught ' + plural(total, "word", "words") + ' in ' + plural(items.length, "line", "lines") + '</b>' +
     '<span class="bulk"><button class="link" data-all="mute">Mute all</button><button class="link" data-all="keep">Keep all</button></span></div>' +
-    '<p class="rv-note">Every word is set to Mute. Click a word to keep it, so it isn’t muted or starred out. Click a word in the top row to switch it everywhere.</p>' +
+    '<p class="rv-note"></p>' +
     '<div class="rv-chips"></div><ul class="rv-list"></ul>';
+  var kept = 0;
+  items.forEach(function(r){ r.parts.forEach(function(p){ if(p[1] && (r.ai[p[0].toLowerCase()] || {}).keep) kept++; }); });
+  n.review.querySelector(".rv-note").textContent = (j.ai_note ? "The AI check couldn’t run (" + j.ai_note + "), so unclear words are muted. " : "") +
+    "Already decided for you: " + (total - kept) + " to mute, " + kept + " to leave in. You can save now, or click any word to change it. The top row switches a word everywhere.";
   var list = n.review.querySelector(".rv-list"), chips = n.review.querySelector(".rv-chips");
   Object.keys(counts).sort(function(a, b){ return counts[b] - counts[a] || (a < b ? -1 : 1); }).forEach(function(k){
     var c = document.createElement("button"); c.type = "button"; c.className = "rv-chip"; c.dataset.word = k;
@@ -1577,8 +1631,13 @@ function buildReview(n, j){
     });
     chips.appendChild(c);
   });
-  items.forEach(function(r){
-    var li = document.createElement("li");
+  function clean(r){ return r.parts.every(function(p){ return !p[1] || (r.ai[p[0].toLowerCase()] || {}).keep; }); }
+  var fine = items.filter(clean), bad = items.filter(function(r){ return !clean(r); });
+  function group(text){ var li = document.createElement("li"); li.className = "rv-group"; li.style.display = "block"; li.textContent = text; list.appendChild(li); }
+  fine.concat(bad).forEach(function(r, k){
+    if(k === 0 && fine.length) group("Left in: " + plural(fine.length, "line", "lines"));
+    if(k === fine.length) group("Muted: " + plural(bad.length, "line", "lines"));
+    var li = document.createElement("li"), reasons = [];
     var t = document.createElement("time"); t.textContent = clock(r.start);
     var mid = document.createElement("div"), line = document.createElement("span"); line.className = "rv-line";
     r.parts.forEach(function(p){
@@ -1586,11 +1645,15 @@ function buildReview(n, j){
       var w = document.createElement("button"); w.type = "button"; w.className = "rv-word " + p[1];
       w.dataset.word = p[0].toLowerCase(); w.dataset.text = p[0]; w.textContent = p[0];
       w.addEventListener("click", function(){ setWord(w, w.dataset.keep !== "true"); paintReview(n); });
-      setWord(w, false);
+      var d = r.ai[p[0].toLowerCase()] || {keep:false, why:""};
+      setWord(w, d.keep);
+      var said = (d.by === "ai" ? "AI: " : "") + d.why;
+      if(d.why && reasons.indexOf(said) < 0) reasons.push(said);
       line.appendChild(w);
     });
     var sm = document.createElement("small"); sm.className = "rv-why";
-    mid.appendChild(line); mid.appendChild(sm);
+    var rs = document.createElement("small"); rs.textContent = reasons.join("; ");
+    mid.appendChild(line); mid.appendChild(rs); mid.appendChild(sm);
     li.dataset.i = r.i;
     li.appendChild(t); li.appendChild(mid); list.appendChild(li);
   });
@@ -1603,7 +1666,7 @@ function buildReview(n, j){
   n.reviewWholeLine = j.whole_line;
   paintReview(n);
 }
-// Muted swear words are shown starred out (b******t); kept ones and God/Jesus/Christ/Lord in full.
+// Muted swear words are shown starred out (b******t); kept ones and God/Jesus/Christ in full.
 function starWord(t){
   if(t.length <= 3) return t.charAt(0) + "**".slice(0, Math.max(1, t.length - 1));
   return t.charAt(0) + new Array(t.length - 1).join("*") + t.charAt(t.length - 1);
@@ -1615,7 +1678,7 @@ function setWord(w, keep){
   w.title = keep ? "Kept: click to mute" : "Muted: click to keep";
 }
 function paintReview(n){
-  [].forEach.call(n.review.querySelectorAll(".rv-list li"), function(li){
+  [].forEach.call(n.review.querySelectorAll(".rv-list li[data-i]"), function(li){
     var ws = li.querySelectorAll(".rv-word"), kept = 0;
     [].forEach.call(ws, function(w){ if(w.dataset.keep === "true") kept++; });
     li.classList.toggle("kept", kept === ws.length);
@@ -1630,7 +1693,7 @@ function paintReview(n){
 }
 function reviewChoice(card){
   var out = [];
-  [].forEach.call(card.querySelectorAll(".review .rv-list li"), function(li){
+  [].forEach.call(card.querySelectorAll(".review .rv-list li[data-i]"), function(li){
     var words = [];
     [].forEach.call(li.querySelectorAll('.rv-word[data-keep="true"]'), function(w){ if(words.indexOf(w.dataset.word) < 0) words.push(w.dataset.word); });
     if(words.length) out.push([Number(li.dataset.i), words]);
@@ -1677,7 +1740,7 @@ function update(n, j){
   if(st === "probing") note = "Reading the movie’s audio and subtitle tracks.";
   else if(st === "choose") note = "Clean Cut reads the subtitles to find swear words, then mutes them in the audio.";
   else if(st === "queued") note = "Starts when the movie ahead of it finishes.";
-  else if(st === "review") note = (j.sub_note ? j.sub_note + " " : "") + "Scan finished. Before saving, check the words Clean Cut caught.";
+  else if(st === "review") note = (j.sub_note ? j.sub_note + " " : "") + "Scan finished. The choices are made for you. Look it over if you like, then save.";
   else if(st === "scanning") note = j.stage || "Reading the subtitles.";
   else if(st === "failed"){
     var parts = (j.detail || "").split("\n\n"), first = parts[0] || "";
@@ -1685,7 +1748,7 @@ function update(n, j){
     note = j.error + (plainFirst ? " " + first : "");
   }
   else if(st === "cancelled") note = "Stopped. No half-finished file was left behind.";
-  else if(st === "done" && j.nothing) note = "Checked " + j.cues.toLocaleString() + " subtitle lines and found no swear words, so no new file was made.";
+  else if(st === "done" && j.nothing) note = (j.religious || []).length ? "Every word Clean Cut caught was left in, so no new file was needed." : "Checked " + j.cues.toLocaleString() + " subtitle lines and found no swear words, so no new file was made.";
   else if(st === "done" && j.preview) note = "Preview only. No file was made.";
   n.note.textContent = note; n.note.hidden = !note;
   n.note.className = "note" + (st === "failed" ? " bad" : "");
@@ -1708,7 +1771,8 @@ function update(n, j){
 
   var done = st === "done" && !j.nothing && !j.preview;
   n.doneNote.hidden = !done;
-  if(done) n.doneNote.textContent = "Saved next to the original as " + j.out_name + ", with two subtitle tracks: Full Movie, and Mute Context (only the muted lines).";
+  if(done) n.doneNote.textContent = "Saved next to the original as " + j.out_name + ", with two subtitle tracks: Full Movie, and Mute Context (only the muted lines)." +
+    ((j.cuts || []).length ? " " + plural(j.cuts.length, "scene", "scenes") + " cut, " + secs(j.cuts.reduce(function(t, c){ return t + c[1] - c[0]; }, 0)) + " removed." : "");
 
   var hasLines = (j.lines || []).length > 0 && (st === "done" || working);
   n.linesBox.hidden = !hasLines;
@@ -1748,7 +1812,7 @@ function paintAll(){
   [].forEach.call(document.querySelectorAll(".seg[data-kind]"), function(seg){ paintSeg(seg, SET[seg.dataset.kind][seg.dataset.id]); });
   var allowed = Object.keys(SET.words).filter(function(k){ return SET.words[k] === "allow"; }).length;
   $("#wordsNote").textContent = "Every swear word is muted" + (allowed ? ", except " + allowed + (allowed === 1 ? " group" : " groups") + " you allowed" : "") +
-    ". After each scan you see every word Clean Cut caught (God, Jesus, Christ and Lord too) and can keep any of them.";
+    ". After each scan you see every word Clean Cut caught (God, Jesus and Christ too) and can keep any of them.";
   $("#dickName").checked = SET.dick_name;
   $("#extraWords").value = SET.extra_words.join(", ");
   paintSeg($("#segLine"), SET.whole_line ? "line" : "word");
@@ -1819,7 +1883,7 @@ $("#jobs").addEventListener("click", function(e){
     var a = card.querySelector(".pick-audio"), s = card.querySelector(".pick-sub");
     if(!a || !s) return;
     b.disabled = true;
-    api("/api/start", {id:id, audio:Number(a.value), sub:Number(s.value)}).then(function(r){
+    api("/api/start", {id:id, audio:Number(a.value), sub:Number(s.value), cuts:card.querySelector(".cut-times").value}).then(function(r){
       if(!r.ok){ b.disabled = false; toast(r.error || "Couldn’t start. Try again.", true); }
     }).catch(function(){ b.disabled = false; toast("Couldn’t reach Clean Cut. Try again.", true); });
     return;

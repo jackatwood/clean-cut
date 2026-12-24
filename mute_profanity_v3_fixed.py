@@ -223,9 +223,10 @@ def _kept_in(keep, i):
 
 # --------------------------------------------------------------------------
 # Does each caught word really need muting?
-# Clear phrases are settled by the rules below ("thank God" stays, "oh my God" goes). The
-# unclear ones go to the Mac's own AI (Apple Intelligence, through the small cleancut-judge
-# helper), which reads the line and its neighbours. When in doubt, the word is muted.
+# Every caught word goes to the Mac's own AI (Apple Intelligence, through the small
+# cleancut-judge helper), which reads the line and its neighbours. The rules below give a second
+# opinion on clear phrases ("thank God" stays, "oh my God" goes). If the two disagree the rule
+# wins, but the line is marked unsure so the review shows it first. When in doubt, it's muted.
 # --------------------------------------------------------------------------
 JUDGE_SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cleancut_judge.swift")
 _G = r"(?:god|jesus|christ)"
@@ -269,7 +270,7 @@ _RULE_RE = {k: re.compile(v, re.IGNORECASE) for k, v in RULES.items()}
 
 
 def quick_verdict(word, before, line, after, at):
-    """(mute?, reason) when a rule settles it, or None when the AI should look.
+    """(mute?, reason) when a rule settles it, or None when only the AI can tell.
     at: where the word starts in line."""
     near = before[-60:] + " " + line + " " + after[:60]
     a = len(before[-60:]) + 1 + at
@@ -322,19 +323,16 @@ def find_judge():
 
 
 def judge_lines(cues, pattern, progress=None):
-    """Decide mute or keep for every caught word. Returns ({line number: {word: {"keep": bool,
-    "why": text, "by": "rule" or "ai"}}}, note), where note says if the AI couldn't be used."""
-    out, ask = {}, []
+    """Have the AI check every caught word. Returns ({line number: {word: {"keep": bool,
+    "why": text, "by": "rule" or "ai", "unsure": bool, "faith": bool}}}, note), where note says
+    if the AI couldn't be used."""
+    ask = []
     for i, (_, _, text) in enumerate(cues):
         before = cues[i - 1][2] if i else ""
         after = cues[i + 1][2] if i + 1 < len(cues) else ""
         for m in pattern.finditer(text):
-            word = m.group(0)
-            v = quick_verdict(word, before, text, after, m.start())
-            if v is None:
-                ask.append({"id": len(ask), "i": i, "word": word, "line": text, "before": before, "after": after})
-                v = (True, "not checked, so muted to be safe")
-            _add_verdict(out, i, word, not v[0], v[1], "rule")
+            ask.append({"id": len(ask), "i": i, "word": m.group(0), "line": text, "before": before, "after": after,
+                        "rule": quick_verdict(m.group(0), before, text, after, m.start())})
     note, answers = "", {}
     if ask:
         judge, proc = find_judge(), None
@@ -368,37 +366,36 @@ def judge_lines(cues, pattern, progress=None):
             finally:
                 if cbk:
                     cbk(None)
-    unsure = {}
+    if ask and not note and not answers:
+        note = "it stopped without answering"
+    out = {}
     for a in ask:
-        r = answers.get(a["id"]) or {}
-        slot = unsure.setdefault((a["i"], a["word"].lower()), [])
-        if re.search(r"surprise|shock|exclam|annoy|frustrat|anger|discomfort|disbelief|emphasi|insult|curs(?:e|ing)|slang",
-                     str(r.get("why") or ""), re.IGNORECASE):
-            r["mute"] = True   # its own reason says it's an exclamation or an insult
-        slot.append((r.get("mute") is False, str(r.get("why") or "").strip()[:120]) if "mute" in r else (False, None))
-    for (i, word), got in unsure.items():
-        d = out[i][word]
-        if any(w is None for _, w in got):
-            d.update(keep=False, why="the AI couldn't tell, so muted to be safe", by="ai")
-        elif d.get("fixed"):
-            continue
-        else:
-            d.update(keep=all(k for k, _ in got), why=next((w for k, w in got if not k), got[0][1]), by="ai")
-    for words in out.values():
-        for d in words.values():
-            d.pop("fixed", None)
+        d, words = _settle(a["word"], a["rule"], answers.get(a["id"]) or {}), out.setdefault(a["i"], {})
+        old = words.get(a["word"].lower())
+        if old:   # the same word twice in a line: it's kept only if it's fine both times
+            first, second = (d, old) if old["keep"] and not d["keep"] else (old, d)
+            d = dict(first, unsure=old["unsure"] or d["unsure"], faith=first["faith"] or second["faith"])
+        words[a["word"].lower()] = d
     return out, note
 
 
-def _add_verdict(out, i, word, keep, why, by):
-    """The same word twice in a line: it's kept only if it's fine both times."""
-    words = out.setdefault(i, {})
-    unsure = why.startswith("not checked")
-    old = words.get(word.lower())
-    if old is None or (old["keep"] and not keep):
-        words[word.lower()] = {"keep": keep, "why": why, "by": by, "fixed": not keep and not unsure}
-    elif not keep and not unsure:
-        old.update(keep=False, why=why, by=by, fixed=True)
+def _settle(word, rule, answer):
+    """Put the AI's answer and the rule's (either can be missing) together."""
+    faith = is_holy(word) or answer.get("use") == "faith or thanks"
+    if "mute" not in answer:
+        keep, why = (not rule[0], rule[1]) if rule else (False, "muted to be safe")
+        return {"keep": keep, "why": why + " (the AI couldn't check this one)", "by": "rule", "unsure": True, "faith": faith}
+    why = str(answer.get("why") or "").strip()[:120]
+    ai_keep = answer["mute"] is False
+    if ai_keep and re.search(r"surprise|shock|exclam|annoy|frustrat|anger|discomfort|disbelief|emphasi|insult|curs(?:e|ing)|slang",
+                             why, re.IGNORECASE):
+        ai_keep = False   # its own reason says it's an exclamation or an insult
+    if rule is None:      # no rule to back the AI up
+        return {"keep": ai_keep, "why": why, "by": "ai", "unsure": True, "faith": faith}
+    if ai_keep == (not rule[0]):
+        return {"keep": ai_keep, "why": why or rule[1], "by": "ai", "unsure": False, "faith": faith}
+    return {"keep": not rule[0], "why": "%s, but the AI would %s it" % (rule[1], "keep" if ai_keep else "mute"),
+            "by": "rule", "unsure": True, "faith": faith}
 
 
 # --------------------------------------------------------------------------

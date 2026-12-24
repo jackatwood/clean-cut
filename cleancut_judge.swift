@@ -49,14 +49,26 @@ struct Judge {
             guard let d = raw.data(using: .utf8),
                   let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let id = o["id"] else { continue }
             func s(_ k: String) -> String { o[k] as? String ?? "" }
-            let session = LanguageModelSession(model: model, instructions: rules)
-            let prompt = "Line before: \(s("before"))\nLine: \(s("line"))\nLine after: \(s("after"))\n\nHow is the word \"\(s("word"))\" used in Line?"
-            do {
-                let r = try await session.respond(to: prompt, schema: schema, options: GenerationOptions(samplingMode: .greedy))
-                let use = try r.content.value(String.self, forProperty: "use")
-                let why = try r.content.value(String.self, forProperty: "why")
-                emit(["id": id, "mute": use == "swearing" || use == "exclamation", "use": use, "why": why])
-            } catch { emit(["id": id, "error": "\(error)".prefix(200).description]) }
+            let ask = "How is the word \"\(s("word"))\" used in Line?"
+            // Every line gets an answer if at all possible: if the AI balks, ask again in other words.
+            let prompts = ["Line before: \(s("before"))\nLine: \(s("line"))\nLine after: \(s("after"))\n\n\(ask)",
+                           "Line: \(s("line"))\n\n\(ask)",
+                           "A character in a movie says: \"\(s("line"))\"\n\nIs \"\(s("word"))\" an exclamation, swearing, faith or thanks, or an ordinary meaning here?",
+                           "Movie subtitle: \(s("line").lowercased())\n\nHow is \"\(s("word").lowercased())\" used in this subtitle?",
+                           "Subtitle: \(s("line"))\n\nHow is the caught word used?"]
+            var failure = ""
+            for prompt in prompts {
+                do {
+                    let session = LanguageModelSession(model: model, instructions: rules)
+                    let r = try await session.respond(to: prompt, schema: schema, options: GenerationOptions(samplingMode: .greedy))
+                    let use = try r.content.value(String.self, forProperty: "use")
+                    let why = try r.content.value(String.self, forProperty: "why")
+                    emit(["id": id, "mute": use == "swearing" || use == "exclamation", "use": use, "why": why])
+                    failure = ""
+                    break
+                } catch { failure = "\(error)".prefix(200).description }
+            }
+            if !failure.isEmpty { emit(["id": id, "error": failure]) }
         }
     }
 }

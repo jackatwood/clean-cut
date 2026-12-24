@@ -530,7 +530,7 @@ def scan(job):
         r["text"] = cues[r["i"]][2]
     def checked(done, total):
         checkpoint(job)
-        job.stage = "AI is checking the unclear lines: %d of %d" % (done, total)
+        job.stage = "AI is checking every caught word: %d of %d" % (done, total)
     if job.religious:
         job.stage = "Checking which words really need muting"
         verdicts, job.ai_note = c.judge_lines(cues, pattern, checked)
@@ -1617,8 +1617,8 @@ function buildReview(n, j){
     '<div class="rv-chips"></div><ul class="rv-list"></ul>';
   var kept = 0;
   items.forEach(function(r){ r.parts.forEach(function(p){ if(p[1] && (r.ai[p[0].toLowerCase()] || {}).keep) kept++; }); });
-  n.review.querySelector(".rv-note").textContent = (j.ai_note ? "The AI check couldn’t run (" + j.ai_note + "), so unclear words are muted. " : "") +
-    "Already decided for you: " + (total - kept) + " to mute, " + kept + " to leave in. You can save now, or click any word to change it. The top row switches a word everywhere.";
+  n.review.querySelector(".rv-note").textContent = (j.ai_note ? "The AI check couldn’t run (" + j.ai_note + "), so only the built-in rules were used. " : "") +
+    "Already decided for you: " + (total - kept) + " to mute, " + kept + " to leave in. Religious lines and ones it isn’t sure about are at the top. You can save now, or click any word to change it. The top row switches a word everywhere.";
   var list = n.review.querySelector(".rv-list"), chips = n.review.querySelector(".rv-chips");
   Object.keys(counts).sort(function(a, b){ return counts[b] - counts[a] || (a < b ? -1 : 1); }).forEach(function(k){
     var c = document.createElement("button"); c.type = "button"; c.className = "rv-chip"; c.dataset.word = k;
@@ -1632,11 +1632,16 @@ function buildReview(n, j){
     chips.appendChild(c);
   });
   function clean(r){ return r.parts.every(function(p){ return !p[1] || (r.ai[p[0].toLowerCase()] || {}).keep; }); }
-  var fine = items.filter(clean), bad = items.filter(function(r){ return !clean(r); });
+  function flagged(r, f){ return r.parts.some(function(p){ return p[1] && ((f === "faith" && p[1] === "holy") || (r.ai[p[0].toLowerCase()] || {})[f]); }); }
+  var faith = items.filter(function(r){ return flagged(r, "faith"); });
+  var unsure = items.filter(function(r){ return !flagged(r, "faith") && flagged(r, "unsure"); });
+  var rest = items.filter(function(r){ return !flagged(r, "faith") && !flagged(r, "unsure"); });
+  var groups = [["Religious lines", faith], ["Not sure, please check", unsure],
+                ["Left in", rest.filter(clean)], ["Muted", rest.filter(function(r){ return !clean(r); })]];
   function group(text){ var li = document.createElement("li"); li.className = "rv-group"; li.style.display = "block"; li.textContent = text; list.appendChild(li); }
-  fine.concat(bad).forEach(function(r, k){
-    if(k === 0 && fine.length) group("Left in: " + plural(fine.length, "line", "lines"));
-    if(k === fine.length) group("Muted: " + plural(bad.length, "line", "lines"));
+  groups.forEach(function(g){
+   if(g[1].length) group(g[0] + ": " + plural(g[1].length, "line", "lines"));
+   g[1].forEach(function(r){
     var li = document.createElement("li"), reasons = [];
     var t = document.createElement("time"); t.textContent = clock(r.start);
     var mid = document.createElement("div"), line = document.createElement("span"); line.className = "rv-line";
@@ -1648,6 +1653,7 @@ function buildReview(n, j){
       var d = r.ai[p[0].toLowerCase()] || {keep:false, why:""};
       setWord(w, d.keep);
       var said = (d.by === "ai" ? "AI: " : "") + d.why;
+      if(d.unsure) said = "Not sure. " + said;
       if(d.why && reasons.indexOf(said) < 0) reasons.push(said);
       line.appendChild(w);
     });
@@ -1656,6 +1662,7 @@ function buildReview(n, j){
     mid.appendChild(line); mid.appendChild(rs); mid.appendChild(sm);
     li.dataset.i = r.i;
     li.appendChild(t); li.appendChild(mid); list.appendChild(li);
+   });
   });
   [].forEach.call(n.review.querySelectorAll("[data-all]"), function(b){
     b.addEventListener("click", function(){

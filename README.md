@@ -32,18 +32,20 @@ MKV files play in VLC, IINA, Infuse, Plex and most TVs, but not in QuickTime Pla
 
 Not every caught word needs muting ("Thank God you're here" is fine), so Clean Cut decides for you:
 
-- Clear cases are settled by built-in rules: strong swears are always muted, "oh my God" is muted,
-  "thank God" and "God bless you" are left in. "Oh Lord", "jeez" and "crap" are never muted.
-- Unclear lines go to your Mac's own AI (Apple Intelligence), which reads the line and the ones
-  around it. Nothing leaves your Mac. If it can't tell, the word is muted.
+- Every caught word goes to your Mac's own AI (Apple Intelligence), which reads the line and the
+  ones around it. Nothing leaves your Mac. This takes a second or two per word.
+- Built-in rules give a second opinion: strong swears and "oh my God" are muted, "thank God" and
+  "God bless you" are left in. If the AI disagrees, the rule wins and the line is marked not sure.
+- "Oh Lord", "jeez" and "crap" are never muted.
 
-Then you see every caught line in two groups, **Left in** and **Muted**, each with the reason. Save
+Then you see every caught line with the reason: **Religious lines** first, then **Not sure, please
+check**, then **Left in** and **Muted**. Save
 straight away, or click any word to change it (a word in the top row switches everywhere). If a
 line has a word left on Mute, the whole line still goes silent.
 
-The AI can make mistakes, so a quick look at the **Left in** group is worthwhile. It needs an Apple
-silicon Mac with macOS 26 or newer and Apple Intelligence turned on. Without it, unclear words are
-muted and the app says so.
+The AI can make mistakes, so a quick look at the top two groups is worthwhile. It needs an Apple
+silicon Mac with macOS 26 or newer and Apple Intelligence turned on. Without it, only the
+rules are used, words they can't settle are muted, and the app says so.
 
 ## Cutting scenes out
 

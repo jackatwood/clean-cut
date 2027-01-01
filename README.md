@@ -21,31 +21,22 @@ the movie's name, to IMDb's title search, so the cleaned copy gets the movie's o
    2. **A subtitle file** that goes with the movie (see below).
    3. **Made from the audio:** see below. This is the last resort because it's the slowest.
 3. It scans the subtitles for swear words.
-4. AI checks which of them really need muting, and you can change any choice (see below).
+4. It mutes them by a few simple rules, and shows you the ones it left in so you can decide (see below).
 5. Each subtitle line that contains a swear word is silenced for as long as it is on screen.
 6. A new file, `<Movie Name> (cleaned).mkv` (or `.mp4`, see Settings), is saved next to the original. The video isn't
    re-encoded (unless you cut scenes), so quality is unchanged and it finishes quickly.
 
 MKV files play in VLC, IINA, Infuse, Plex and most TVs, but not in QuickTime Player.
 
-## The AI check
+## What gets muted
 
-Not every caught word needs muting ("Thank God you're here" is fine), so Clean Cut decides for you:
+- Every swear word Clean Cut catches is muted, except **hell, God, Jesus and Christ**.
+- Those four are muted too when they're in **"what the hell"**, **"oh my God"** or **"oh God"**.
+- Anywhere else they're left in and listed at the very top in **blue** after the scan. Click a blue
+  word to turn it **red**, and it's muted. Everything red is muted; click it to leave it in.
 
-- Every caught word goes to your Mac's own AI (Apple Intelligence), which reads the line and the
-  ones around it. Nothing leaves your Mac. This takes a second or two per word.
-- Built-in rules give a second opinion: strong swears and "oh my God" are muted, "thank God" and
-  "God bless you" are left in. If the AI disagrees, the rule wins and the line is marked not sure.
-- "Oh Lord", "jeez" and "crap" are never muted.
-
-Then you see every caught line with the reason: **Religious lines** first, then **Not sure, please
-check**, then **Left in** and **Muted**. Save
-straight away, or click any word to change it (a word in the top row switches everywhere). If a
-line has a word left on Mute, the whole line still goes silent.
-
-The AI can make mistakes, so a quick look at the top two groups is worthwhile. It needs an Apple
-silicon Mac with macOS 26 or newer and Apple Intelligence turned on. Without it, only the
-rules are used, words they can't settle are muted, and the app says so.
+The top row switches a word everywhere. If a line has any red word, the whole line goes silent.
+"Oh Lord", "jeez" and "crap" are never muted. There's no AI in this step, so it's instant.
 
 ## Cutting scenes out
 
@@ -98,19 +89,18 @@ makes subtitles from the audio.
 It listens to the movie with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and writes
 English subtitles, then cleans the movie as usual. It runs on your Mac.
 
-To catch words that are hard to hear, it listens three times:
+To catch words that are hard to hear, it listens twice:
 
 1. Whisper large-v3-turbo listens to the dialogue, with the sound cleaned up first: the
    centre channel on 5.1 sound (where film dialogue lives), the speech frequencies only, and
    the volume evened out so quiet lines aren't lost next to loud music and explosions.
-2. Whisper small.en listens to the movie's own sound.
-3. Whisper small.en listens again to the cleaned-up dialogue, starting 15 seconds later so
-   it hears each scene in different chunks.
+2. Whisper small.en listens quickly to the movie's own sound.
 
-The first listen gives the subtitles. Any swear word the other two hear that the first one
-missed is added, so it's muted. Where the big model gets stuck repeating a line (it can in
-loud scenes), the second listen's lines are used for that stretch. Allow about 10 minutes
-per hour of movie. The first time, it downloads the two speech models (about 1.1 GB).
+The first listen gives the subtitles. Any swear word only the second one hears is added, so it's
+muted. Where the big model gets stuck repeating a line (it can in loud scenes), the second
+listen's lines are used for that stretch. Allow about 8 minutes per hour of movie (timed on an
+M2 MacBook). Your Mac won't fall asleep while it works, as long as the lid stays open. The
+first time, it downloads the two speech models (about 1.1 GB).
 Subtitles made for a movie are kept, so cleaning it again is quick.
 
 You can also pick this option for a movie whose built-in subtitles are poor.
@@ -162,11 +152,12 @@ the same folder.
 ## Cancel
 
 **Cancel** stops a movie at any point (reading subtitles, checking timing, making
-subtitles, choosing God/Jesus lines or saving), and no half-finished file is left behind.
+subtitles, checking the blue words or saving), and no half-finished file is left behind.
 
 ## Command line
 
-The engine also works on its own:
+The engine also works on its own. There's no review step here, so it mutes every caught word,
+hell, God, Jesus and Christ included:
 
 ```bash
 python3 mute_profanity_v3_fixed.py movie.mp4 --dry-run      # list what would be muted

@@ -84,7 +84,8 @@ if ! command -v whisper-cli >/dev/null 2>&1; then
 fi
 command -v whisper-cli >/dev/null 2>&1 && say "whisper.cpp: $(command -v whisper-cli)"
 
-# 4. Stop an older copy of Clean Cut that may still be running.
+# 4. Stop an older copy of Clean Cut that may still be running (CLEANCUT_LEAVE_RUNNING=1 skips this).
+if [ -z "$CLEANCUT_LEAVE_RUNNING" ]; then
 for STATE in "$HOME/Library/Application Support/CleanCut/server.json" \
              "$HOME/Library/Application Support/MovieMuter/server.json"; do
   if [ -f "$STATE" ]; then
@@ -94,6 +95,7 @@ for STATE in "$HOME/Library/Application Support/CleanCut/server.json" \
   fi
 done
 pkill -f movie_muter_ui.py 2>/dev/null || true
+fi
 
 # 5. Build the app.
 TMP="$(mktemp -d)"
@@ -149,15 +151,6 @@ if [ -f "$OCR_SRC" ]; then
       swiftc -O "$OCR_SRC" -o "$RES/cleancut-ocr" || say "Couldn't build the picture-subtitle reader; it will be built the first time it's needed."
     fi
   fi
-fi
-
-# The AI line checker (uses Apple Intelligence; needs macOS 26 or newer to run).
-JUDGE_SRC="$DIR/cleancut_judge.swift"
-cp "$JUDGE_SRC" "$RES/cleancut_judge.swift"
-if command -v swiftc >/dev/null 2>&1; then
-  say "Building the AI line checker ..."
-  swiftc -O -parse-as-library -target arm64-apple-macos13.0 "$JUDGE_SRC" -o "$RES/cleancut-judge" 2>/dev/null \
-    || say "Couldn't build the AI line checker; only the built-in rules will be used."
 fi
 
 # Optional custom icon: put a square clean_cut_icon.png next to this builder.

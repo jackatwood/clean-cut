@@ -10,8 +10,8 @@ Where the subtitles come from, in order:
 The cleaned copy is saved next to the original as "<Movie Name> (cleaned).mkv".
 It finds the swear words and silences every subtitle line that contains one. Which words
 are muted is set on the app's Settings page (saved in settings.json in Clean Cut's folder;
-see DEFAULT_SETTINGS). Lines with God, Jesus or Christ are listed after the scan to
-keep or mute (--keep-religious).
+see DEFAULT_SETTINGS). In the app, hell, God, Jesus and Christ are left in, and listed
+after the scan to decide on, unless they're in "what the hell", "oh my God" or "oh God".
 Requires ffmpeg and ffprobe.
 
 Usage:
@@ -96,7 +96,7 @@ RULES = {
     "mild": r"\b(?:fri+ck(?:s|ed|ing|in|in'|en)?|fri+g(?:s|ged|ging|gin|gin')?"
             r"|frea+k(?:ing|in|in')|eff(?:ing|in|in')?)\b",
     # (crap, jeez, geez and "Oh Lord" are never muted, so they have no rule)
-    # God, Jesus and Christ: muted unless a line is kept after the scan (see religious_lines)
+    # God, Jesus and Christ: left in or muted by phrase (see left_in)
     "god": r"\bgod\b",
     "jesus": r"\b(?:jesus|jeezus)\b",
     "christ": r"\b(?:christ|chris+akes?|christsakes?)\b",
@@ -105,15 +105,20 @@ RULES = {
                 r"|a[*#@$%]{2}(?:hole)?)(?!\w)",
 }
 
-# God, Jesus and Christ. They're muted unless you choose to keep a line after the scan
-# (the app lists every line they're in so you can decide).
+# God, Jesus and Christ. With "hell", they're the words the app asks about (see left_in).
 HOLY_RULES = ("god", "jesus", "christ")
 _HOLY_RE = re.compile("|".join("(?:%s)" % RULES[n] for n in HOLY_RULES), re.IGNORECASE)
+_ASK_RE = re.compile(r"h+e+l+l+|god|jesus|jeezus|christ", re.IGNORECASE)
 _DICK_NAME_RE = re.compile(r"Dick")   # capital D, rest lower case: a name (Dick Van Dyke, Moby Dick)
 
 
 def is_holy(word):
     return bool(_HOLY_RE.fullmatch(word))
+
+
+def is_ask(word):
+    """hell, God, Jesus or Christ: the only words that aren't always muted."""
+    return bool(_ASK_RE.fullmatch(word))
 
 
 class ProfanityFilter:
@@ -152,32 +157,10 @@ class ProfanityFilter:
         return "".join(out)
 
 
-def religious_lines(cues, pattern):
-    """Every subtitle line with God, Jesus or Christ in it, for the person to keep or mute.
-    Each: {"i": line number, "start": seconds, "parts": [[text, kind]...], "also": [other
-    swear words in the line]}. kind is "holy", "swear" or "" for plain text."""
-    out = []
-    for i, (start, end, text) in enumerate(cues):
-        found = pattern.finditer(text)
-        if not any(is_holy(m.group(0)) for m in found):
-            continue
-        parts, last = [], 0
-        for m in found:
-            if m.start() > last:
-                parts.append([text[last:m.start()], ""])
-            parts.append([m.group(0), "holy" if is_holy(m.group(0)) else "swear"])
-            last = m.end()
-        if last < len(text):
-            parts.append([text[last:], ""])
-        out.append({"i": i, "start": round(start, 2), "parts": parts,
-                    "also": [m.group(0) for m in found if not is_holy(m.group(0))]})
-    return out
-
-
 def caught_lines(cues, pattern):
     """Every subtitle line with a word the filter caught, for the person to keep or mute word
     by word. Each: {"i": line number, "start": seconds, "parts": [[text, kind]...]}, where
-    kind is "holy" (God, Jesus, Christ), "swear", or "" for plain text."""
+    kind is "ask" (hell, God, Jesus, Christ), "swear", or "" for plain text."""
     out = []
     for i, (start, end, text) in enumerate(cues):
         found = pattern.finditer(text)
@@ -187,7 +170,7 @@ def caught_lines(cues, pattern):
         for m in found:
             if m.start() > last:
                 parts.append([text[last:m.start()], ""])
-            parts.append([m.group(0), "holy" if is_holy(m.group(0)) else "swear"])
+            parts.append([m.group(0), "ask" if is_ask(m.group(0)) else "swear"])
             last = m.end()
         if last < len(text):
             parts.append([text[last:], ""])
@@ -222,180 +205,32 @@ def _kept_in(keep, i):
 
 
 # --------------------------------------------------------------------------
-# Does each caught word really need muting?
-# Every caught word goes to the Mac's own AI (Apple Intelligence, through the small
-# cleancut-judge helper), which reads the line and its neighbours. The rules below give a second
-# opinion on clear phrases ("thank God" stays, "oh my God" goes). If the two disagree the rule
-# wins, but the line is marked unsure so the review shows it first. When in doubt, it's muted.
+# Which caught words are muted without asking?
+# Every caught word is, except hell, God, Jesus and Christ. Those are muted only as part of
+# "what the hell", "oh my God" or "oh God"; anywhere else they're left in, and the app lists
+# them first so the person can decide.
 # --------------------------------------------------------------------------
-JUDGE_SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cleancut_judge.swift")
-_G = r"(?:god|jesus|christ)"
+_GAP = r"[^\w]+"   # spaces and punctuation: "Oh, my God", "What the... hell"
+ALWAYS_MUTE = re.compile(r"\bwhat%sthe%sh+e+l+l+\b|\bo+h+%s(?:my+%s)?god\b" % (_GAP, _GAP, _GAP, _GAP), re.IGNORECASE)
+JOIN_GAP = 3.0       # a phrase can run on from the line before if it ended this recently (seconds)
 
 
-def _rx(*parts):
-    return re.compile("|".join("(?:%s)" % p for p in parts), re.IGNORECASE)
-
-
-HOLY_KEEP = _rx(r"\bthank(?:s be to|ing|ed|s)?\s+(?:you,?\s+)?(?:the good |my )?" + _G + r"\b", r"\bdear god,? (?:please|we|i) (?:watch|bless|help|protect|thank|pray|ask|come)\b", r"\bdear god,? (?:watch over|bless|thank you)\b", r"\b(?:may )?god\s+(?:please\s+)?(?:bless|rest|save the|willing|forbid)\w*",
-                r"\bgod[- ]given\b", r"\b(?:pray|prays|prayed|praying|prayers?|praise|worship\w*)\s+(?:to\s+|for\s+)?" + _G + r"\b",
-                r"\b(?:believes?|believed|trust|faith)\s+in\s+" + _G + r"\b", r"\bgod of\b", r"\bin god we trust\b",
-                r"\bman of god\b", r"\b(?:child|children|son|house|word|hand|will|act|grace|kingdom|love) of god\b(?!,)",
-                r"\b(?:god|jesus|christ) (?:loves?|died|made|created|is (?:good|great|with|love|watching))\b")
-HOLY_MUTE = _rx(r"\b(?:oh|ah|aw|my|good|dear|sweet|holy|great|almighty)[ ,]+(?:my |dear |sweet |good )?" + _G + r"\b(?! (?:bless|willing|forbid|is|loves|save))",
-                r"\bfor (?:the love of )?" + _G + r"(?:['\u2019]?s)?(?: sakes?)?\b(?=.{0,3}(?:sake|[,.!?]|$))|\bfor " + _G + r"['\u2019]?s sakes?\b", r"\bfor the love of " + _G + r"\b",
-                r"\bchris+t?akes?\b", r"\b(?:swear|honest) to " + _G + r"\b", r"\bgod (?:knows|damn|awful)\b",
-                r"\bjesus[, ]+(?:h\.? )?(?:christ|mary|god)\b(?=[,.!?]|$| almighty| and joseph)", r"\bchrist almighty\b",
-                r"(?:^|[.!?\u2026\-]\s*)" + _G + r"\s*(?:[,.!?\u2026]|-|$)")
-HOLY_START = _rx(r"(?:^|[.!?\u2026\-,]\s*)" + _G + r" (?=(?:it['\u2019]?s|that['\u2019]?s|what|why|who|how|where|when|i|i['\u2019]?m|you|we|he['\u2019]?s|she['\u2019]?s|they|this|look|no|yes|shut|stop|get)\b)")
-HOLY_PLACE = _rx(r"\bbaby jesus\b", r"\bjesus christ (?:is|was|died|rose|loves|our)\b", r"\b(?:bible|scripture|gospels?) .{0,25}\b" + _G + r"\b")
-HELL_KEEP = _rx(r"\bheaven(?:,)? (?:and|or|nor|to|from) hell\b", r"\bhell (?:and|or) heaven\b",
-                r"\b(?:gates?|king|lord|ruler|fires?|flames?|depths|pits?|demons?|circles?|mouth) of hell\b", r"\bhell is (?:empty|real)\b",
-                r"\b(?:demons?|devils?|sinners?|souls?) .{0,25}\bhell\b")
-HELL_MUTE = _rx(r"\b(?:the|bloody|holy|oh|like|as|to|a|one) hell(?: out| of an?| yeah)?\b(?<!to hell and back)(?=.{0,3}(?:out|up|is|are|was|were|am|did|do|does|you|he|she|we|they|it|this|that|of|with|yeah|no|yes|[,.!?]|$))",
-                r"\b(?:what|who|where|when|why|how|which) (?:in )?(?:the )?hell\b", r"\bget the hell\b", r"\bgo to hell\b", r"\blike hell\b", r"\bas hell\b",
-                r"\bhell[ ,]+(?:yeah|yes|no|of an?)\b", r"\bhelluva\b", r"(?:^|[.!?]\s*)hell[,!.]", r"\b(?:hurts?|scared?|beat|knock\w*) .{0,12}\bhell\b")
-# Words with an innocent meaning only next to one of these; otherwise they're swearing.
-INNOCENT_NEAR = {
-    "bitch": r"\b(?:pupp(?:y|ies)|litter|kennel|breed\w*|female dog)\b",
-    "bastard": r"\b(?:king|queen|heir|inherit\w*|throne|born|illegitimate|wedlock|bastard (?:son|child|daughter))\b",
-    "whore": r"\b(?:babylon|bible|scripture|brothel)\b",
-    "dick": r"\b(?:private dick|detective|moby)\b",
-    "pussy": r"\b(?:cat|kitty|kitten|willow|pussy ?cat)\b",
-    "ass": r"\b(?:donkey|mule|ox|stable|rode|carried|saddle|bible|scripture|wild ass)\b",
-    "brit": r"\b(?:needle|thorn|finger|skin|ears?|cactus|spindle)\b",
-    "damn": r"\b(?:souls?|eternal\w*|church|curse|witch|hell|sinners?|the damned)\b",
-}
-INNOCENT_NEAR = {k: re.compile(v, re.IGNORECASE) for k, v in INNOCENT_NEAR.items()}
-_RULE_RE = {k: re.compile(v, re.IGNORECASE) for k, v in RULES.items()}
-
-
-def quick_verdict(word, before, line, after, at):
-    """(mute?, reason) when a rule settles it, or None when only the AI can tell.
-    at: where the word starts in line."""
-    near = before[-60:] + " " + line + " " + after[:60]
-    a = len(before[-60:]) + 1 + at
-    b = a + len(word)
-
-    def around(rx):   # the phrase has to include this very word
-        return any(m.start() < b and m.end() > a for m in rx.finditer(near))
-    if is_holy(word):
-        if around(HOLY_KEEP):
-            return False, "said in faith or thanks"
-        if around(HOLY_PLACE):
-            return False, "talking about faith"
-        if around(HOLY_MUTE) or around(HOLY_START):
-            return True, "used as an exclamation"
-        return None
-    if _RULE_RE["hell"].fullmatch(word):
-        if around(HELL_KEEP) and not re.search(r"\b(?:the|go to) $", near[:a], re.IGNORECASE):
-            return False, "means the place"
-        return (True, "used as a swear") if around(HELL_MUTE) else None
-    if re.fullmatch(r"cocks?", word, re.IGNORECASE):
-        return None
-    for rule, rx in INNOCENT_NEAR.items():
-        if _RULE_RE[rule].fullmatch(word):
-            plain = re.fullmatch(r"(?:bitch(?:es)?|bastards?|whores?|dicks?|puss(?:y|ies)|ass(?:es)?|pricks?|damned)",
-                                 word, re.IGNORECASE)
-            insult = re.search(r"(?:son of an?|\b(?:my|your|his|her|their|our|you|ya|dumb|stupid|little|kick|[,!]))\s*$", near[:a], re.IGNORECASE)
-            if plain and rx.search(near) and not insult:
-                return None
-            return True, "always a swear"
-    return True, "always a swear"
-
-
-def find_judge():
-    """The AI line checker: shipped in the app, or built once from cleancut_judge.swift."""
-    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cleancut-judge")
-    if os.access(here, os.X_OK):
-        return here
-    built = os.path.join(CLEANCUT_HOME, "cleancut-judge")
-    if os.access(built, os.X_OK) and (not os.path.isfile(JUDGE_SOURCE)
-                                      or os.path.getmtime(built) >= os.path.getmtime(JUDGE_SOURCE)):
-        return built
-    if os.path.isfile(JUDGE_SOURCE) and shutil.which("swiftc"):
-        os.makedirs(CLEANCUT_HOME, exist_ok=True)
-        try:
-            run(["swiftc", "-O", "-parse-as-library", "-target", "arm64-apple-macos13.0", JUDGE_SOURCE, "-o", built])
-            return built
-        except subprocess.CalledProcessError:
-            pass
-    return None
-
-
-def judge_lines(cues, pattern, progress=None):
-    """Have the AI check every caught word. Returns ({line number: {word: {"keep": bool,
-    "why": text, "by": "rule" or "ai", "unsure": bool, "faith": bool}}}, note), where note says
-    if the AI couldn't be used."""
-    ask = []
-    for i, (_, _, text) in enumerate(cues):
-        before = cues[i - 1][2] if i else ""
-        after = cues[i + 1][2] if i + 1 < len(cues) else ""
-        for m in pattern.finditer(text):
-            ask.append({"id": len(ask), "i": i, "word": m.group(0), "line": text, "before": before, "after": after,
-                        "rule": quick_verdict(m.group(0), before, text, after, m.start())})
-    note, answers = "", {}
-    if ask:
-        judge, proc = find_judge(), None
-        if not judge:
-            note = "the AI checker isn't available on this Mac"
-        else:
-            cbk = getattr(_WATCH, "callback", None)
-            try:
-                with tempfile.TemporaryFile("w+", encoding="utf-8") as f:
-                    f.write("".join(json.dumps(a) + "\n" for a in ask))
-                    f.seek(0)
-                    proc = subprocess.Popen([judge], stdin=f, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                            text=True, encoding="utf-8", errors="replace", start_new_session=True)
-                    if cbk:
-                        cbk(proc)
-                    for line in proc.stdout:
-                        try:
-                            r = json.loads(line)
-                        except ValueError:
-                            continue
-                        if "unavailable" in r:
-                            note = r["unavailable"]
-                            break
-                        answers[r.get("id")] = r
-                        if progress:
-                            progress(len(answers), len(ask))
-                    proc.stdout.close()
-                    proc.wait()
-            except OSError:
-                note = "the AI checker needs a Mac with Apple silicon"
-            finally:
-                if cbk:
-                    cbk(None)
-    if ask and not note and not answers:
-        note = "it stopped without answering"
+def left_in(cues, pattern):
+    """{line number: [words left in until the person says otherwise]}. A word that's in the
+    same line twice is left in only if it's fine both times."""
     out = {}
-    for a in ask:
-        d, words = _settle(a["word"], a["rule"], answers.get(a["id"]) or {}), out.setdefault(a["i"], {})
-        old = words.get(a["word"].lower())
-        if old:   # the same word twice in a line: it's kept only if it's fine both times
-            first, second = (d, old) if old["keep"] and not d["keep"] else (old, d)
-            d = dict(first, unsure=old["unsure"] or d["unsure"], faith=first["faith"] or second["faith"])
-        words[a["word"].lower()] = d
-    return out, note
-
-
-def _settle(word, rule, answer):
-    """Put the AI's answer and the rule's (either can be missing) together."""
-    faith = is_holy(word) or answer.get("use") == "faith or thanks"
-    if "mute" not in answer:
-        keep, why = (not rule[0], rule[1]) if rule else (False, "muted to be safe")
-        return {"keep": keep, "why": why + " (the AI couldn't check this one)", "by": "rule", "unsure": True, "faith": faith}
-    why = str(answer.get("why") or "").strip()[:120]
-    ai_keep = answer["mute"] is False
-    if ai_keep and re.search(r"surprise|shock|exclam|annoy|frustrat|anger|discomfort|disbelief|emphasi|insult|curs(?:e|ing)|slang",
-                             why, re.IGNORECASE):
-        ai_keep = False   # its own reason says it's an exclamation or an insult
-    if rule is None:      # no rule to back the AI up
-        return {"keep": ai_keep, "why": why, "by": "ai", "unsure": True, "faith": faith}
-    if ai_keep == (not rule[0]):
-        return {"keep": ai_keep, "why": why or rule[1], "by": "ai", "unsure": False, "faith": faith}
-    return {"keep": not rule[0], "why": "%s, but the AI would %s it" % (rule[1], "keep" if ai_keep else "mute"),
-            "by": "rule", "unsure": True, "faith": faith}
+    for i, (start, _, text) in enumerate(cues):
+        found = [m for m in pattern.finditer(text) if is_ask(m.group(0))]
+        if not found:
+            continue
+        before = cues[i - 1][2] + " " if i and start - cues[i - 1][1] <= JOIN_GAP else ""
+        spans = [m.span() for m in ALWAYS_MUTE.finditer(before + text)]
+        muted = {m.group(0).lower() for m in found
+                 if any(a <= len(before) + m.start() < b for a, b in spans)}
+        words = sorted({m.group(0).lower() for m in found} - muted)
+        if words:
+            out[i] = words
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -1098,15 +933,14 @@ CLEANCUT_HOME = os.path.expanduser(os.environ.get("MOVIE_MUTER_HOME") or (
 WHISPER_MODEL = "ggml-large-v3-turbo-q5_0.bin"    # main pass (about 570 MB)
 BACKUP_MODEL = "ggml-small.en.bin"                 # backup pass (about 490 MB)
 MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
-LISTEN_RECIPE = "turbo+small+small-3"
-SHIFT = 15.0   # the third listen hears the movie 15 s later, so its 30-second chunks fall differently   # change when the listening changes, so movies are heard again
+LISTEN_RECIPE = "turbo+small-fast"   # change when the listening changes, so movies are heard again
+OLDER_RECIPES = ("turbo+small+small-3",)   # slower but at least as good, so their subtitles are still used
 # The big model sometimes tidies up swearing (leaves it out or softens it), and in loud scenes
-# any single listen can miss a shouted word. So the small model, which writes swearing down
-# as it is, listens twice more: once to the movie's own sound, and once to the cleaned-up
-# dialogue with a hint that this is uncensored dialogue (the hint makes the big model invent
-# swear lines, but not the small one). A swear word any of the three hears is caught.
-LISTEN_PROMPT = ("Uncensored movie dialogue, transcribed word for word, including swearing: "
-                 "fuck, shit, damn, hell, ass, bitch, goddamn.")
+# it can miss a shouted word. So the small model, which writes swearing down as it is, listens
+# again to the movie's own sound, in its quickest mode. A swear word either one hears is caught.
+# (A third listen used to follow; it took a lot longer and rarely added anything. Running both
+# at once isn't quicker, and needs more memory than an 8 GB Mac has to spare.)
+MAIN_SHARE = 72.0   # percent of the listening time the big model takes
 WHISPER_MISSING = ("Making subtitles needs whisper.cpp. Reinstall Clean Cut." if IS_WIN else
                    "Making subtitles needs whisper.cpp. Open Terminal and run:  brew install whisper-cpp")
 
@@ -1126,8 +960,11 @@ def _movie_key(video):
 def generated_srt_path(video):
     """Where subtitles made for this movie are kept, so they're only made once
     (made again if the way Clean Cut listens has changed since)."""
-    key = hashlib.sha1((_movie_key(video) + "|" + LISTEN_RECIPE).encode()).hexdigest()[:16]
-    return os.path.join(CLEANCUT_HOME, "generated_subs", key + ".srt")
+    paths = []
+    for recipe in (LISTEN_RECIPE,) + OLDER_RECIPES:
+        key = hashlib.sha1((_movie_key(video) + "|" + recipe).encode()).hexdigest()[:16]
+        paths.append(os.path.join(CLEANCUT_HOME, "generated_subs", key + ".srt"))
+    return next((p for p in paths if os.path.isfile(p)), paths[0])
 
 
 def ensure_whisper_model(progress=None, name=WHISPER_MODEL, span=(0.0, 100.0)):
@@ -1178,12 +1015,22 @@ def _speech_filter(video, audio_index):
     return mix + "highpass=f=80,lowpass=f=8000,dynaudnorm=f=150:g=15:p=0.9:m=20"
 
 
+def keep_awake(proc):
+    """Stop the Mac dozing off while proc runs: a sleeping Mac turns minutes into hours."""
+    try:
+        subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(proc.pid)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
 def _listen(whisper, model, wav, base, extra, progress, span, on_proc):
     cmd = [whisper, "-m", model, "-f", wav, "-l", "en", "-osrt", "-of", base,
            "-ml", "42", "-sow", "-pp"] + extra
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE, text=True, errors="replace",
                             start_new_session=True)
+    keep_awake(proc)
     if on_proc:
         on_proc(proc)
     tail = []
@@ -1247,33 +1094,27 @@ def generate_srt(video, audio_index, dest, progress=None, on_proc=None):
     backup = ensure_whisper_model(progress, BACKUP_MODEL, (54.0, 100.0))
     with tempfile.TemporaryDirectory() as tmp:
         plain, clear = os.path.join(tmp, "audio.wav"), os.path.join(tmp, "clear.wav")
-        shifted = os.path.join(tmp, "shifted.wav")
         if progress:
             progress("audio", 0.0)
         src = ["ffmpeg", "-y", "-v", "error", "-i", video, "-map", "0:a:%d" % audio_index]
         out = ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]
         speech = _speech_filter(video, audio_index)
-        run(src + out + [plain] + ["-map", "0:a:%d" % audio_index, "-af", speech] + out + [clear]
-            + ["-map", "0:a:%d" % audio_index, "-af", speech + ",adelay=%d:all=1" % (SHIFT * 1000)]
-            + out + [shifted])
+        run(src + out + [plain] + ["-map", "0:a:%d" % audio_index, "-af", speech] + out + [clear])
         # -mc 0: each 30-second chunk is heard fresh. Otherwise the big model can get stuck
         # repeating one line for minutes in loud scenes and lose the real dialogue.
         main = _listen(whisper, model, clear, os.path.join(tmp, "main"), ["-mc", "0"],
-                       progress, (0.0, 60.0), on_proc)
-        second = _listen(whisper, backup, plain, os.path.join(tmp, "backup"), [],
-                         progress, (60.0, 80.0), on_proc)
-        third = _listen(whisper, backup, shifted, os.path.join(tmp, "backup2"), ["--prompt", LISTEN_PROMPT],
-                        progress, (80.0, 100.0), on_proc)
-        third = [(max(0.0, a - SHIFT), b - SHIFT, t) for a, b, t in third if b > SHIFT + 0.05]
+                       progress, (0.0, MAIN_SHARE), on_proc)
+        second = _listen(whisper, backup, plain, os.path.join(tmp, "backup"),
+                         ["-mc", "0", "-bs", "1", "-bo", "1"],   # one guess per word instead of five
+                         progress, (MAIN_SHARE, 100.0), on_proc)
     try:
         pattern = build_pattern(settings=dict(load_settings(), words={}, extra_words=[]))
     except Exception:
         pattern = build_pattern()
-    cues, _ = combine_listens(main, [second, third], pattern)
+    cues, _ = combine_listens(main, [second], pattern)
     if os.environ.get("CLEANCUT_KEEP_LISTENS"):   # for testing: keep both transcripts
         write_srt(main, dest + ".main.srt")
         write_srt(second, dest + ".backup.srt")
-        write_srt(third, dest + ".backup2.srt")
     os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
     write_srt(cues, dest)
     return dest
@@ -1578,7 +1419,7 @@ def _whole_word(words):
 # Settings (the app's Settings page writes these; the command line reads them too)
 # --------------------------------------------------------------------------
 # What each word rule covers, for the Settings page. God, Jesus and Christ are set
-# line by line after each scan (religious_lines).
+# line by line after each scan (left_in).
 # Shown starred in Settings, so the words aren't spelled out.
 WORD_LABELS = [
     ("fuck", "f**k", "every form: motherf****r, f***ing ..."),

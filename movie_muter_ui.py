@@ -48,7 +48,7 @@ INSTALL_WHISPER = ("Reinstall Clean Cut from https://jackatwood.github.io/clean-
 STATE_FILE = os.path.join(APP_DIR, "server.json")
 LEAD_PAD = 0.60  # subtitle timing only says roughly when a word is spoken,
 TAIL_PAD = 0.50  # so mute a little early and a little late
-VERSION = "6.0"
+VERSION = "7.0"
 
 DEFAULT_OPTS = {"preview": False}
 ACTIVE = ("probing", "queued", "scanning", "encoding")   # working right now
@@ -128,8 +128,7 @@ class Job(object):
         self.srt_path = None    # subtitles from a file in the folder or made from the audio
         self.settings = None    # the Settings page's choices, fixed when the movie starts
         self.sidecars = []      # subtitle files that go with the movie
-        self.religious = []     # lines with God / Jesus / Christ, for the person to keep or mute
-        self.ai_note = ""       # why the AI couldn't check, if it couldn't
+        self.religious = []     # every caught line, for the person to keep or mute
         self.cuts = []          # [start, end] of each stretch to cut out of the movie
         self.keep = []          # [line number, text] of the lines they chose to keep
         self.cue_list = []
@@ -181,7 +180,6 @@ class Job(object):
             "track": self.track_desc,
             "sub_note": self.sub_note,
             "religious": self.religious,
-            "ai_note": self.ai_note,
             "cuts": self.cuts,
             "kept": [k[0] for k in self.keep],
             "whole_line": bool(self.settings["whole_line"]) if self.settings else True,
@@ -387,7 +385,7 @@ def make_subtitles(job, c):
         elif step == "audio":
             job.stage = "Reading the audio"
         else:
-            job.stage = ("Listening to the movie and writing subtitles" if pct < 60 else
+            job.stage = ("Listening to the movie and writing subtitles" if pct < c.MAIN_SHARE else
                          "Listening again to catch hard-to-hear words")
             job.gen_percent = pct
 
@@ -528,17 +526,10 @@ def scan(job):
     job.religious = c.caught_lines(cues, pattern)   # every caught word, for the review step
     for r in job.religious:
         r["text"] = cues[r["i"]][2]
-    def checked(done, total):
-        checkpoint(job)
-        job.stage = "AI is checking every caught word: %d of %d" % (done, total)
-    if job.religious:
-        job.stage = "Checking which words really need muting"
-        verdicts, job.ai_note = c.judge_lines(cues, pattern, checked)
-        checkpoint(job)
-        for r in job.religious:
-            r["ai"] = verdicts.get(r["i"], {})
-    job.keep = [[r["i"], r["text"], [w for w, d in r["ai"].items() if d["keep"]]] for r in job.religious
-                if any(d["keep"] for d in r["ai"].values())]
+    left = c.left_in(cues, pattern)   # hell, God, Jesus, Christ outside the always-muted phrases
+    for r in job.religious:
+        r["keep"] = left.get(r["i"], [])
+    job.keep = [[r["i"], r["text"], r["keep"]] for r in job.religious if r["keep"]]
     work_out_mutes(job, c, pattern)
     try:
         job.duration = c.media_duration(job.path) or (cues[-1][1] if cues else 0.0)
@@ -639,6 +630,7 @@ def encode(job):
     job.percent = 5.0
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, start_new_session=True)
+    c.keep_awake(proc)
     job.proc = proc
     tail = []
     buf = b""
@@ -1211,7 +1203,7 @@ PAGE = r"""<!doctype html>
 <style>
 :root{
   --night:#0E1528; --screen:#18223D; --screen-hi:#212D4D; --rule:#2C3A60;
-  --ink:#EEF2FB; --dim:#93A0C2; --cut:#3D8BFF; --caption:#FFD23F; --bad:#FF7A85;
+  --ink:#EEF2FB; --dim:#93A0C2; --cut:#3D8BFF; --bad:#FF7A85;
   --display:"Avenir Next Condensed","Avenir Next",-apple-system,sans-serif;
   --body:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;
   color-scheme:dark;
@@ -1230,7 +1222,7 @@ button,select{font:inherit;color:inherit}
 .word b{color:var(--cut);font-weight:800}
 .top p{margin:2px 0 0;color:var(--dim);font-size:13.5px}
 
-.banner{border-radius:10px;padding:12px 16px;margin-bottom:16px;background:var(--screen);box-shadow:inset 3px 0 0 var(--caption)}
+.banner{border-radius:10px;padding:12px 16px;margin-bottom:16px;background:var(--screen);box-shadow:inset 3px 0 0 var(--bad)}
 .banner code{background:var(--night);padding:1px 6px;border-radius:5px}
 
 /* the drop zone is a movie screen with a subtitle */
@@ -1271,11 +1263,11 @@ body.has-jobs .sub{font-size:22px}
 .note{color:var(--dim);margin:6px 0 0;font-size:14px}
 .note.bad{color:var(--ink)}
 
-/* the timeline: the whole movie, with yellow marks where it goes quiet */
+/* the timeline: the whole movie, with red marks where it goes quiet */
 .reel{position:relative;height:34px;margin:18px 0 8px;border-radius:6px;background:var(--screen);overflow:hidden}
 .reel .fill{position:absolute;inset:0 auto 0 0;background:var(--screen-hi);transition:width .6s linear}
 .reel .playhead{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--cut);box-shadow:0 0 10px var(--cut);transition:left .6s linear}
-.reel i{position:absolute;top:7px;bottom:7px;min-width:3px;border-radius:2px;background:var(--caption)}
+.reel i{position:absolute;top:7px;bottom:7px;min-width:3px;border-radius:2px;background:var(--bad)}
 .reel.scanning .fill{width:30%;animation:scan 1.4s ease-in-out infinite alternate}
 @keyframes scan{from{transform:translateX(-100%)}to{transform:translateX(330%)}}
 .scale{display:flex;justify-content:space-between;gap:12px;color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums}
@@ -1286,7 +1278,7 @@ body.has-jobs .sub{font-size:22px}
 .lines li{display:grid;grid-template-columns:64px 1fr;gap:12px;padding:8px 12px;border-radius:8px;background:var(--screen)}
 .lines time{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums;padding-top:2px}
 .lines span{font-weight:600}
-.lines mark{background:none;color:var(--caption);letter-spacing:.08em}
+.lines mark{background:none;color:var(--bad);letter-spacing:.08em}
 .tech summary{cursor:pointer;color:var(--dim);margin-top:12px;font-size:13px}
 .tech pre{white-space:pre-wrap;font-size:12px;color:var(--dim);background:var(--screen);padding:12px;border-radius:8px;max-height:220px;overflow:auto}
 
@@ -1298,7 +1290,7 @@ select{appearance:none;width:100%;background:var(--screen) url("data:image/svg+x
 .acts{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
 .acts:empty{display:none}
 .foot{margin-top:44px;color:var(--dim);font-size:13px}
-/* ---- God / Jesus / Christ review ---- */
+/* ---- review of caught words ---- */
 .cuts{grid-column:1/-1;border-top:1px solid var(--rule);padding-top:14px}
 .cuts summary{cursor:pointer;font-weight:600;font-size:14.5px}
 .cuts textarea{width:100%;box-sizing:border-box;min-height:84px;margin:4px 0 8px;padding:10px 12px;border-radius:10px;border:1px solid var(--rule);
@@ -1315,9 +1307,6 @@ select{appearance:none;width:100%;background:var(--screen) url("data:image/svg+x
 .rv-list li:first-child{border-top:0}
 .rv-list time{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
 .rv-line{font-weight:600}
-.rv-line mark{background:none;color:var(--caption);border-bottom:2px solid var(--caption)}
-.rv-line mark.swear{color:var(--bad);border-color:var(--bad)}
-.rv-list li.kept .rv-line mark.holy{color:var(--cut);border-color:var(--cut)}
 .rv-chips{display:flex;flex-wrap:wrap;gap:8px;margin:2px 0 12px}
 .rv-chip{display:inline-flex;align-items:baseline;gap:6px;border:0;border-radius:999px;padding:6px 12px;cursor:pointer;font:inherit;font-weight:650;
   background:rgba(255,107,107,.14);color:var(--bad);box-shadow:inset 0 0 0 1px rgba(255,107,107,.35);transition:background .15s,color .15s}
@@ -1328,7 +1317,6 @@ select{appearance:none;width:100%;background:var(--screen) url("data:image/svg+x
 .rv-word{font:inherit;font-weight:700;border:0;cursor:pointer;padding:1px 7px;margin:0 1px;border-radius:7px;
   background:rgba(255,107,107,.16);color:var(--bad);letter-spacing:.02em;transition:background .15s,color .15s,transform .1s}
 .rv-word:hover{transform:translateY(-1px)}
-.rv-word.holy{background:rgba(255,206,84,.16);color:var(--caption);text-decoration:line-through;text-decoration-thickness:2px}
 .rv-word[data-keep="true"]{background:rgba(61,139,255,.18);color:var(--cut);text-decoration:none}
 .rv-word:focus-visible{outline:2px solid var(--cut);outline-offset:2px}
 .rv-list small{display:block;color:var(--dim);font-size:12px;margin-top:3px}
@@ -1353,21 +1341,21 @@ body.in-settings #drop, body.in-settings #listHead, body.in-settings #jobs, body
 .row > div:first-child{min-width:0}
 .row b{display:block;font-weight:650}
 .row small{display:block;color:var(--dim);font-size:12.5px;margin-top:2px;line-height:1.4}
-.row q{display:block;color:var(--caption);font-size:13px;margin-top:3px;font-style:italic;quotes:"\201C" "\201D"}
+.row q{display:block;color:var(--dim);font-size:13px;margin-top:3px;font-style:italic;quotes:"\201C" "\201D"}
 .group-name{font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);margin:18px 0 2px}
 .group-name:first-child{margin-top:4px}
 .seg{display:inline-flex;flex:none;background:var(--night);border-radius:999px;padding:3px;gap:2px}
 .seg button{border:0;background:transparent;color:var(--dim);font:inherit;font-size:13px;font-weight:650;padding:6px 13px;border-radius:999px;cursor:pointer;transition:background .15s,color .15s}
 .seg button:hover{color:var(--ink)}
 .seg button[aria-pressed="true"]{background:var(--cut);color:#fff}
-.seg button.mute[aria-pressed="true"]{background:var(--caption);color:#1A1405}
+.seg button.mute[aria-pressed="true"]{background:var(--bad);color:#2A0A0E}
 .switch{position:relative;flex:none;width:46px;height:28px}
 .switch input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
 .switch span{position:absolute;inset:0;border-radius:999px;background:var(--night);border:1px solid var(--rule);transition:background .15s;pointer-events:none}
 .switch span::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:var(--dim);transition:transform .15s,background .15s}
 .switch input:checked + span{background:var(--cut);border-color:var(--cut)}
 .switch input:checked + span::after{transform:translateX(18px);background:#fff}
-.switch input:focus-visible + span{outline:2px solid var(--caption);outline-offset:2px}
+.switch input:focus-visible + span{outline:2px solid var(--cut);outline-offset:2px}
 .field{width:100%;background:var(--night);border:1px solid var(--rule);border-radius:10px;padding:11px 13px;color:var(--ink);font:inherit}
 .field:focus{outline:2px solid var(--cut);outline-offset:1px}
 .slider{display:flex;align-items:center;gap:12px;flex:none}
@@ -1395,7 +1383,7 @@ body.in-settings #drop, body.in-settings #listHead, body.in-settings #jobs, body
 
     <div class="card">
       <div class="card-head"><h3>Words to mute</h3></div>
-      <p class="card-note" id="wordsNote">Every swear word is muted. After each scan you see every word Clean Cut caught (God, Jesus and Christ too) and can keep any of them.</p>
+      <p class="card-note" id="wordsNote">Every swear word is muted. Hell, God, Jesus and Christ are left in for you to check after each scan, except in \u201cwhat the hell\u201d, \u201coh my God\u201d and \u201coh God\u201d, which are always muted.</p>
       <button class="btn quiet" type="button" id="toggleWords">Show the word list</button>
       <div id="wordList" hidden>
         <div class="bulk" style="margin:14px 0 4px"><button class="link" data-bulk="words:mute">Mute all</button><button class="link" data-bulk="words:allow">Allow all</button></div>
@@ -1558,7 +1546,7 @@ function buildPicker(n, j){
   var sel = n.pick.querySelector(".pick-sub");
   function showHint(){
     var v = sel.value, t = "";
-    var gen = "Making subtitles runs on your Mac and can take a while for a full movie. It listens three times with two speech models to catch hard-to-hear words, so allow about 10 minutes per hour of movie. The first time, it downloads the models (about 1.1 GB)." +
+    var gen = "Making subtitles runs on your Mac and can take a while for a full movie. It listens twice, with two speech models, to catch hard-to-hear words. Allow about 8 minutes per hour of movie, more on an older Mac. The first time, it downloads the models (about 1.1 GB)." +
         (WHISPER_OK ? "" : " It needs whisper.cpp first: open Terminal and run brew install whisper-cpp.");
     if(v === "-2"){
       t = (j.sub_note ? j.sub_note + " " : "") + "Clean Cut will use " + j.fallback + ".";
@@ -1608,21 +1596,21 @@ function drawMarks(n, j){
 }
 
 function buildReview(n, j){
-  var items = j.religious || [], total = 0, counts = {}, holyWord = {};
-  items.forEach(function(r){ r.parts.forEach(function(p){ if(p[1]){ total++; var k = p[0].toLowerCase(); counts[k] = (counts[k] || 0) + 1; if(p[1] === "holy") holyWord[k] = true; } }); });
+  var items = j.religious || [], total = 0, counts = {}, askWord = {}, kept = 0;
+  function left(r, p){ return p[1] && r.keep.indexOf(p[0].toLowerCase()) >= 0; }
+  items.forEach(function(r){ r.parts.forEach(function(p){ if(p[1]){ total++; var k = p[0].toLowerCase(); counts[k] = (counts[k] || 0) + 1; if(p[1] === "ask") askWord[k] = true; if(left(r, p)) kept++; } }); });
   n.review.innerHTML =
     '<div class="rv-head"><b>Clean Cut caught ' + plural(total, "word", "words") + ' in ' + plural(items.length, "line", "lines") + '</b>' +
     '<span class="bulk"><button class="link" data-all="mute">Mute all</button><button class="link" data-all="keep">Keep all</button></span></div>' +
     '<p class="rv-note"></p>' +
     '<div class="rv-chips"></div><ul class="rv-list"></ul>';
-  var kept = 0;
-  items.forEach(function(r){ r.parts.forEach(function(p){ if(p[1] && (r.ai[p[0].toLowerCase()] || {}).keep) kept++; }); });
-  n.review.querySelector(".rv-note").textContent = (j.ai_note ? "The AI check couldn’t run (" + j.ai_note + "), so only the built-in rules were used. " : "") +
-    "Already decided for you: " + (total - kept) + " to mute, " + kept + " to leave in. Religious lines and ones it isn’t sure about are at the top. You can save now, or click any word to change it. The top row switches a word everywhere.";
+  n.review.querySelector(".rv-note").textContent = (kept ?
+    plural(kept, "word is", "words are") + " left in, shown in blue at the top. Click one to make it red, and it gets muted. " : "Nothing needs your attention. ") +
+    "Everything in red is muted. The top row switches a word everywhere.";
   var list = n.review.querySelector(".rv-list"), chips = n.review.querySelector(".rv-chips");
-  Object.keys(counts).sort(function(a, b){ return counts[b] - counts[a] || (a < b ? -1 : 1); }).forEach(function(k){
+  Object.keys(counts).sort(function(a, b){ return (askWord[b] ? 1 : 0) - (askWord[a] ? 1 : 0) || counts[b] - counts[a] || (a < b ? -1 : 1); }).forEach(function(k){
     var c = document.createElement("button"); c.type = "button"; c.className = "rv-chip"; c.dataset.word = k;
-    c.innerHTML = '<span></span><small></small>'; c.firstChild.textContent = holyWord[k] ? k : starWord(k); c.lastChild.textContent = "×" + counts[k];
+    c.innerHTML = '<span></span><small></small>'; c.firstChild.textContent = askWord[k] ? k : starWord(k); c.lastChild.textContent = "×" + counts[k];
     c.addEventListener("click", function(){
       var ws = list.querySelectorAll('.rv-word[data-word="' + CSS.escape(k) + '"]'), anyMuted = false;
       [].forEach.call(ws, function(w){ if(w.dataset.keep !== "true") anyMuted = true; });
@@ -1631,18 +1619,13 @@ function buildReview(n, j){
     });
     chips.appendChild(c);
   });
-  function clean(r){ return r.parts.every(function(p){ return !p[1] || (r.ai[p[0].toLowerCase()] || {}).keep; }); }
-  function flagged(r, f){ return r.parts.some(function(p){ return p[1] && ((f === "faith" && p[1] === "holy") || (r.ai[p[0].toLowerCase()] || {})[f]); }); }
-  var faith = items.filter(function(r){ return flagged(r, "faith"); });
-  var unsure = items.filter(function(r){ return !flagged(r, "faith") && flagged(r, "unsure"); });
-  var rest = items.filter(function(r){ return !flagged(r, "faith") && !flagged(r, "unsure"); });
-  var groups = [["Religious lines", faith], ["Not sure, please check", unsure],
-                ["Left in", rest.filter(clean)], ["Muted", rest.filter(function(r){ return !clean(r); })]];
+  function blue(r){ return r.parts.some(function(p){ return left(r, p); }); }
+  var groups = [["Left in, your call", items.filter(blue)], ["Muted", items.filter(function(r){ return !blue(r); })]];
   function group(text){ var li = document.createElement("li"); li.className = "rv-group"; li.style.display = "block"; li.textContent = text; list.appendChild(li); }
   groups.forEach(function(g){
    if(g[1].length) group(g[0] + ": " + plural(g[1].length, "line", "lines"));
    g[1].forEach(function(r){
-    var li = document.createElement("li"), reasons = [];
+    var li = document.createElement("li");
     var t = document.createElement("time"); t.textContent = clock(r.start);
     var mid = document.createElement("div"), line = document.createElement("span"); line.className = "rv-line";
     r.parts.forEach(function(p){
@@ -1650,16 +1633,11 @@ function buildReview(n, j){
       var w = document.createElement("button"); w.type = "button"; w.className = "rv-word " + p[1];
       w.dataset.word = p[0].toLowerCase(); w.dataset.text = p[0]; w.textContent = p[0];
       w.addEventListener("click", function(){ setWord(w, w.dataset.keep !== "true"); paintReview(n); });
-      var d = r.ai[p[0].toLowerCase()] || {keep:false, why:""};
-      setWord(w, d.keep);
-      var said = (d.by === "ai" ? "AI: " : "") + d.why;
-      if(d.unsure) said = "Not sure. " + said;
-      if(d.why && reasons.indexOf(said) < 0) reasons.push(said);
+      setWord(w, left(r, p));
       line.appendChild(w);
     });
     var sm = document.createElement("small"); sm.className = "rv-why";
-    var rs = document.createElement("small"); rs.textContent = reasons.join("; ");
-    mid.appendChild(line); mid.appendChild(rs); mid.appendChild(sm);
+    mid.appendChild(line); mid.appendChild(sm);
     li.dataset.i = r.i;
     li.appendChild(t); li.appendChild(mid); list.appendChild(li);
    });
@@ -1673,14 +1651,14 @@ function buildReview(n, j){
   n.reviewWholeLine = j.whole_line;
   paintReview(n);
 }
-// Muted swear words are shown starred out (b******t); kept ones and God/Jesus/Christ in full.
+// Muted swear words are shown starred out (b******t); kept ones and hell/God/Jesus/Christ in full.
 function starWord(t){
   if(t.length <= 3) return t.charAt(0) + "**".slice(0, Math.max(1, t.length - 1));
   return t.charAt(0) + new Array(t.length - 1).join("*") + t.charAt(t.length - 1);
 }
 function setWord(w, keep){
   w.dataset.keep = keep ? "true" : "false";
-  if(w.dataset.text) w.textContent = (keep || w.classList.contains("holy")) ? w.dataset.text : starWord(w.dataset.text);
+  if(w.dataset.text) w.textContent = (keep || w.classList.contains("ask")) ? w.dataset.text : starWord(w.dataset.text);
   w.setAttribute("aria-pressed", keep ? "true" : "false");
   w.title = keep ? "Kept: click to mute" : "Muted: click to keep";
 }
@@ -1747,7 +1725,7 @@ function update(n, j){
   if(st === "probing") note = "Reading the movie’s audio and subtitle tracks.";
   else if(st === "choose") note = "Clean Cut reads the subtitles to find swear words, then mutes them in the audio.";
   else if(st === "queued") note = "Starts when the movie ahead of it finishes.";
-  else if(st === "review") note = (j.sub_note ? j.sub_note + " " : "") + "Scan finished. The choices are made for you. Look it over if you like, then save.";
+  else if(st === "review") note = (j.sub_note ? j.sub_note + " " : "") + "Scan finished. Check the blue words, then save.";
   else if(st === "scanning") note = j.stage || "Reading the subtitles.";
   else if(st === "failed"){
     var parts = (j.detail || "").split("\n\n"), first = parts[0] || "";
@@ -1819,7 +1797,7 @@ function paintAll(){
   [].forEach.call(document.querySelectorAll(".seg[data-kind]"), function(seg){ paintSeg(seg, SET[seg.dataset.kind][seg.dataset.id]); });
   var allowed = Object.keys(SET.words).filter(function(k){ return SET.words[k] === "allow"; }).length;
   $("#wordsNote").textContent = "Every swear word is muted" + (allowed ? ", except " + allowed + (allowed === 1 ? " group" : " groups") + " you allowed" : "") +
-    ". After each scan you see every word Clean Cut caught (God, Jesus and Christ too) and can keep any of them.";
+    ". Hell, God, Jesus and Christ are left in for you to check after each scan, except in \u201cwhat the hell\u201d, \u201coh my God\u201d and \u201coh God\u201d, which are always muted.";
   $("#dickName").checked = SET.dick_name;
   $("#extraWords").value = SET.extra_words.join(", ");
   paintSeg($("#segLine"), SET.whole_line ? "line" : "word");

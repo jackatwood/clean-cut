@@ -12,7 +12,7 @@
 <style>
 :root{
   --night:#0E1528; --screen:#18223D; --screen-hi:#212D4D; --rule:#2C3A60;
-  --ink:#EEF2FB; --dim:#93A0C2; --cut:#3D8BFF; --caption:#FFD23F; --bad:#FF7A85;
+  --ink:#EEF2FB; --dim:#93A0C2; --cut:#3D8BFF; --bad:#FF7A85;
   --display:"Avenir Next Condensed","Barlow Condensed","Arial Narrow",sans-serif;
   --body:"Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;
   color-scheme:dark;
@@ -64,7 +64,7 @@ h1{font:800 clamp(46px,7vw,84px)/.95 var(--display);margin:0 0 20px;letter-spaci
   font:700 clamp(17px,2.6vw,28px)/1.25 var(--body);color:#fff;text-shadow:0 2px 0 #000,0 0 8px rgba(0,0,0,.9)}
 .caption .w{display:inline-block;position:relative}
 .caption .w .orig,.caption .w .star{transition:opacity .35s, transform .35s}
-.caption .w .star{position:absolute;left:50%;top:0;translate:-50% 0;color:var(--caption);opacity:0;letter-spacing:.06em}
+.caption .w .star{position:absolute;left:50%;top:0;translate:-50% 0;color:var(--bad);opacity:0;letter-spacing:.06em}
 .screen.cut .caption .w .orig{opacity:0;transform:translateY(-6px)}
 .screen.cut .caption .w .star{opacity:1}
 .cutline{position:absolute;top:0;bottom:0;width:2px;left:-4px;background:var(--cut);box-shadow:0 0 14px 2px var(--cut);opacity:0}
@@ -75,7 +75,7 @@ h1{font:800 clamp(46px,7vw,84px)/.95 var(--display);margin:0 0 20px;letter-spaci
 .wave.live i{animation:bounce .9s ease-in-out infinite}
 .wave.live i:nth-child(2n){animation-delay:-.3s}.wave.live i:nth-child(3n){animation-delay:-.6s}
 @keyframes bounce{0%,100%{height:25%}50%{height:100%}}
-.wave .muted{font-size:12px;font-weight:600;color:var(--caption);margin-left:8px;opacity:0;transition:opacity .25s}
+.wave .muted{font-size:12px;font-weight:600;color:var(--bad);margin-left:8px;opacity:0;transition:opacity .25s}
 .screen.cut .wave i{animation:none;height:8%;opacity:.4}
 .screen.cut .wave .muted{opacity:1}
 
@@ -121,14 +121,14 @@ select{appearance:none;width:100%;background:var(--screen) url("data:image/svg+x
 .reel{position:relative;height:34px;margin:18px 0 8px;border-radius:6px;background:var(--screen);overflow:hidden}
 .reel .fill{position:absolute;inset:0 auto 0 0;background:var(--screen-hi)}
 .reel .playhead{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--cut);box-shadow:0 0 10px var(--cut)}
-.reel i{position:absolute;top:7px;bottom:7px;width:3px;border-radius:2px;background:var(--caption);transform:scaleY(0);transition:transform .25s}
+.reel i{position:absolute;top:7px;bottom:7px;width:3px;border-radius:2px;background:var(--bad);transform:scaleY(0);transition:transform .25s}
 .reel i.on{transform:scaleY(1)}
 .scale{display:flex;justify-content:space-between;gap:12px;color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums}
 .lines{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:2px;max-height:260px;overflow:auto}
 .lines li{display:grid;grid-template-columns:64px 1fr;gap:12px;padding:8px 12px;border-radius:8px;background:var(--screen)}
 .lines time{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums;padding-top:2px}
 .lines span{font-weight:600}
-.lines mark{background:none;color:var(--caption);letter-spacing:.08em}
+.lines mark{background:none;color:var(--bad);letter-spacing:.08em}
 .acts{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
 .demo-note{font-size:13px;color:var(--dim);margin-top:12px}
 
@@ -136,7 +136,7 @@ select{appearance:none;width:100%;background:var(--screen) url("data:image/svg+x
 .gt{display:grid;grid-template-columns:1fr 1fr;gap:2px;border-radius:14px;overflow:hidden}
 .gt div{background:var(--screen);padding:22px 24px}
 .gt h3{margin:0 0 12px;font:700 22px var(--display)}
-.gt .m h3{color:var(--caption)}
+.gt .m h3{color:var(--bad)}
 .gt ul{margin:0;padding:0;list-style:none;display:grid;gap:6px}
 .gt li{font-weight:500}
 .gt .m li{color:var(--dim)}
@@ -234,13 +234,13 @@ footer{border-top:1px solid var(--rule);padding:30px 0 48px;color:var(--dim);fon
 
 <section class="band">
   <div class="wrap">
-    <h2>AI checks every line. You get the final say.</h2>
-    <p class="intro">You don't have to go through the list by hand. Your Mac's own AI reads every caught line and decides whether each word really needs muting. Religious lines and any it isn't sure about are listed first. Before the clean copy is saved, you see what it muted, what it left in and why, and one click changes any of them.</p>
+    <h2>Simple rules. You get the final say.</h2>
+    <p class="intro">Every swear word is muted. Only hell, God, Jesus and Christ can stay, and even those are muted in &ldquo;what the hell&rdquo;, &ldquo;oh my God&rdquo; and &ldquo;oh God&rdquo;. Anywhere else, they're listed at the top in blue before the clean copy is saved. Click one to turn it red, and it's muted.</p>
     <div class="gt">
-      <div class="m"><h3>Muted</h3><ul><li>Oh my ***, look at that!</li><li>For ***'s sake, close the gate!</li><li>What the **** was that?</li><li>**** it, I'm late</li></ul></div>
-      <div><h3>Left in</h3><ul><li>God bless you, son</li><li>Thank God you're here</li><li>I pray to God every night</li><li>Oh Lord, that's a big spider</li></ul></div>
+      <div class="m"><h3>Muted</h3><ul><li>Oh my ***, look at that!</li><li>Oh ***, the gate's open!</li><li>What the **** was that?</li><li>**** it, I'm late</li></ul></div>
+      <div><h3>Left in, for you to check</h3><ul><li>God bless you, son</li><li>Thank God you're here</li><li>I pray to God every night</li><li>It was hot as hell out there</li></ul></div>
     </div>
-    <p class="intro" style="margin-top:22px">Settings let you allow any swear word (the word list stays hidden and starred until you ask to see it), add your own, mute just the word instead of the whole line, and save as MKV or MP4. The AI check runs on your Mac and needs macOS 26 or newer with Apple Intelligence turned on. Without it, built-in rules decide and unclear words are muted.</p>
+    <p class="intro" style="margin-top:22px">Settings let you allow any swear word (the word list stays hidden and starred until you ask to see it), add your own, mute just the word instead of the whole line, and save as MKV or MP4.</p>
   </div>
 </section>
 

@@ -30,8 +30,9 @@ MKV files play in VLC, IINA, Infuse, Plex and most TVs, but not in QuickTime Pla
 
 ## What gets muted
 
-- Every swear word Clean Cut catches is muted, except **hell, God, Jesus and Christ**.
-- Those four are muted too when they're in **"what the hell"**, **"oh my God"** or **"oh God"**.
+- Every swear word Clean Cut catches is muted, except **hell, God, Jesus, Christ, d\*\*k and c\*\*k**.
+  Longer forms, like d\*\*khead, are always muted.
+- Hell and God are muted too when they're in **"what the hell"**, **"oh my God"** or **"oh God"**.
 - Anywhere else they're left in and listed at the very top in **blue** after the scan. Click a blue
   word to turn it **red**, and it's muted. Everything red is muted; click it to leave it in.
 
@@ -157,7 +158,7 @@ subtitles, checking the blue words or saving), and no half-finished file is left
 ## Command line
 
 The engine also works on its own. There's no review step here, so it mutes every caught word,
-hell, God, Jesus and Christ included:
+the ones the app would ask about included:
 
 ```bash
 python3 mute_profanity_v3_fixed.py movie.mp4 --dry-run      # list what would be muted

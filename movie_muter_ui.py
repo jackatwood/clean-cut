@@ -48,7 +48,7 @@ INSTALL_WHISPER = ("Reinstall Clean Cut from https://jackatwood.github.io/clean-
 STATE_FILE = os.path.join(APP_DIR, "server.json")
 LEAD_PAD = 0.60  # subtitle timing only says roughly when a word is spoken,
 TAIL_PAD = 0.50  # so mute a little early and a little late
-VERSION = "7.0"
+VERSION = "7.1"
 
 DEFAULT_OPTS = {"preview": False}
 ACTIVE = ("probing", "queued", "scanning", "encoding")   # working right now
@@ -526,7 +526,7 @@ def scan(job):
     job.religious = c.caught_lines(cues, pattern)   # every caught word, for the review step
     for r in job.religious:
         r["text"] = cues[r["i"]][2]
-    left = c.left_in(cues, pattern)   # hell, God, Jesus, Christ outside the always-muted phrases
+    left = c.left_in(cues, pattern)   # hell, God, Jesus, Christ, dick, cock outside the always-muted phrases
     for r in job.religious:
         r["keep"] = left.get(r["i"], [])
     job.keep = [[r["i"], r["text"], r["keep"]] for r in job.religious if r["keep"]]
@@ -1383,7 +1383,7 @@ body.in-settings #drop, body.in-settings #listHead, body.in-settings #jobs, body
 
     <div class="card">
       <div class="card-head"><h3>Words to mute</h3></div>
-      <p class="card-note" id="wordsNote">Every swear word is muted. Hell, God, Jesus and Christ are left in for you to check after each scan, except in \u201cwhat the hell\u201d, \u201coh my God\u201d and \u201coh God\u201d, which are always muted.</p>
+      <p class="card-note" id="wordsNote">Every swear word is muted. Hell, God, Jesus, Christ, d**k and c**k are left in for you to check after each scan, except in &ldquo;what the hell&rdquo;, &ldquo;oh my God&rdquo; and &ldquo;oh God&rdquo;, which are always muted.</p>
       <button class="btn quiet" type="button" id="toggleWords">Show the word list</button>
       <div id="wordList" hidden>
         <div class="bulk" style="margin:14px 0 4px"><button class="link" data-bulk="words:mute">Mute all</button><button class="link" data-bulk="words:allow">Allow all</button></div>
@@ -1651,7 +1651,7 @@ function buildReview(n, j){
   n.reviewWholeLine = j.whole_line;
   paintReview(n);
 }
-// Muted swear words are shown starred out (b******t); kept ones and hell/God/Jesus/Christ in full.
+// Muted swear words are shown starred out (b******t); kept ones and the ones to check (hell, God ...) in full.
 function starWord(t){
   if(t.length <= 3) return t.charAt(0) + "**".slice(0, Math.max(1, t.length - 1));
   return t.charAt(0) + new Array(t.length - 1).join("*") + t.charAt(t.length - 1);
@@ -1797,7 +1797,7 @@ function paintAll(){
   [].forEach.call(document.querySelectorAll(".seg[data-kind]"), function(seg){ paintSeg(seg, SET[seg.dataset.kind][seg.dataset.id]); });
   var allowed = Object.keys(SET.words).filter(function(k){ return SET.words[k] === "allow"; }).length;
   $("#wordsNote").textContent = "Every swear word is muted" + (allowed ? ", except " + allowed + (allowed === 1 ? " group" : " groups") + " you allowed" : "") +
-    ". Hell, God, Jesus and Christ are left in for you to check after each scan, except in \u201cwhat the hell\u201d, \u201coh my God\u201d and \u201coh God\u201d, which are always muted.";
+    ". Hell, God, Jesus, Christ, d**k and c**k are left in for you to check after each scan, except in \u201cwhat the hell\u201d, \u201coh my God\u201d and \u201coh God\u201d, which are always muted.";
   $("#dickName").checked = SET.dick_name;
   $("#extraWords").value = SET.extra_words.join(", ");
   paintSeg($("#segLine"), SET.whole_line ? "line" : "word");

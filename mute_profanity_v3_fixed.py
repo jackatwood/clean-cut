@@ -10,7 +10,7 @@ Where the subtitles come from, in order:
 The cleaned copy is saved next to the original as "<Movie Name> (cleaned).mkv".
 It finds the swear words and silences every subtitle line that contains one. Which words
 are muted is set on the app's Settings page (saved in settings.json in Clean Cut's folder;
-see DEFAULT_SETTINGS). In the app, hell, God, Jesus and Christ are left in, and listed
+see DEFAULT_SETTINGS). In the app, hell, God, Jesus, Christ, dick and cock are left in, and listed
 after the scan to decide on, unless they're in "what the hell", "oh my God" or "oh God".
 Requires ffmpeg and ffprobe.
 
@@ -108,7 +108,7 @@ RULES = {
 # God, Jesus and Christ. With "hell", they're the words the app asks about (see left_in).
 HOLY_RULES = ("god", "jesus", "christ")
 _HOLY_RE = re.compile("|".join("(?:%s)" % RULES[n] for n in HOLY_RULES), re.IGNORECASE)
-_ASK_RE = re.compile(r"h+e+l+l+|god|jesus|jeezus|christ", re.IGNORECASE)
+_ASK_RE = re.compile(r"h+e+l+l+|god|jesus|jeezus|christ|d+i+c+k+|c+o+c+k+", re.IGNORECASE)
 _DICK_NAME_RE = re.compile(r"Dick")   # capital D, rest lower case: a name (Dick Van Dyke, Moby Dick)
 
 
@@ -117,7 +117,8 @@ def is_holy(word):
 
 
 def is_ask(word):
-    """hell, God, Jesus or Christ: the only words that aren't always muted."""
+    """hell, God, Jesus, Christ, dick or cock: the only words that aren't always muted.
+    Only the word itself: longer forms (dickhead, cocksucker) always are."""
     return bool(_ASK_RE.fullmatch(word))
 
 
@@ -160,7 +161,7 @@ class ProfanityFilter:
 def caught_lines(cues, pattern):
     """Every subtitle line with a word the filter caught, for the person to keep or mute word
     by word. Each: {"i": line number, "start": seconds, "parts": [[text, kind]...]}, where
-    kind is "ask" (hell, God, Jesus, Christ), "swear", or "" for plain text."""
+    kind is "ask" (see is_ask), "swear", or "" for plain text."""
     out = []
     for i, (start, end, text) in enumerate(cues):
         found = pattern.finditer(text)
@@ -206,7 +207,7 @@ def _kept_in(keep, i):
 
 # --------------------------------------------------------------------------
 # Which caught words are muted without asking?
-# Every caught word is, except hell, God, Jesus and Christ. Those are muted only as part of
+# Every caught word is, except the ones in is_ask. Those are muted only as part of
 # "what the hell", "oh my God" or "oh God"; anywhere else they're left in, and the app lists
 # them first so the person can decide.
 # --------------------------------------------------------------------------

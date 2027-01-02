@@ -33,6 +33,7 @@ MKV files play in VLC, IINA, Infuse, Plex and most TVs, but not in QuickTime Pla
 - Every swear word Clean Cut catches is muted, except **hell, God, Jesus, Christ, d\*\*k and c\*\*k**.
   Longer forms, like d\*\*khead, are always muted.
 - Hell and God are muted too when they're in **"what the hell"**, **"oh my God"** or **"oh God"**.
+  D\*\*k is muted too in **"a d\*\*k"**, which is never the name.
 - Anywhere else they're left in and listed at the very top in **blue** after the scan. Click a blue
   word to turn it **red**, and it's muted. Everything red is muted; click it to leave it in.
 
@@ -116,8 +117,6 @@ to the next movie you clean.
   Mute. "Crap", "jeez" and "geez" aren't on the list: they're never muted. Two switches cover groups of words:
   **sexual words** (sex, sexy, horny, porn, boobs, tits, penis, blowjob and more) and
   **mild words** (frick, fricking, frigging, freaking, effing). Both start on Mute.
-- **"Dick" as a name:** on by default, so "Dick" with a capital D (Dick Van Dyke, Moby Dick)
-  is left alone. Lower-case "dick" follows the Words setting.
 - **More words to mute:** your own list, separated by commas.
 - **How it mutes:** the whole subtitle line (default) or just the word, and how much extra
   silence goes around a muted line.

@@ -11,7 +11,7 @@ The cleaned copy is saved next to the original as "<Movie Name> (cleaned).mkv".
 It finds the swear words and silences every subtitle line that contains one. Which words
 are muted is set on the app's Settings page (saved in settings.json in Clean Cut's folder;
 see DEFAULT_SETTINGS). In the app, hell, God, Jesus, Christ, dick and cock are left in, and listed
-after the scan to decide on, unless they're in "what the hell", "oh my God" or "oh God".
+after the scan to decide on, unless they're in "what the hell", "oh my God", "oh God" or "a dick".
 Requires ffmpeg and ffprobe.
 
 Usage:
@@ -109,7 +109,6 @@ RULES = {
 HOLY_RULES = ("god", "jesus", "christ")
 _HOLY_RE = re.compile("|".join("(?:%s)" % RULES[n] for n in HOLY_RULES), re.IGNORECASE)
 _ASK_RE = re.compile(r"h+e+l+l+|god|jesus|jeezus|christ|d+i+c+k+|c+o+c+k+", re.IGNORECASE)
-_DICK_NAME_RE = re.compile(r"Dick")   # capital D, rest lower case: a name (Dick Van Dyke, Moby Dick)
 
 
 def is_holy(word):
@@ -124,19 +123,15 @@ def is_ask(word):
 
 class ProfanityFilter:
     """Finds swear words in a line of text. Works like a regular expression (finditer,
-    search, sub). keep_holy=True leaves God, Jesus and Christ alone in that line, and
-    "Dick" with a capital D is left alone as a name when dick_name is on."""
+    search, sub). keep_holy=True leaves God, Jesus and Christ alone in that line."""
 
-    def __init__(self, pattern, dick_name=False):
+    def __init__(self, pattern):
         self.pattern = pattern
-        self.dick_name = dick_name
 
     def _kept(self, m, text, keep_holy):
         """keep_holy: True keeps God/Jesus/Christ in this line; a set of lowercase
         words keeps exactly those words (chosen in the app's review step)."""
         word = m.group(0)
-        if self.dick_name and _DICK_NAME_RE.fullmatch(word) and not text.isupper():
-            return True
         if isinstance(keep_holy, (set, frozenset)):
             return word.lower() in keep_holy
         return bool(keep_holy) and is_holy(word)
@@ -208,11 +203,12 @@ def _kept_in(keep, i):
 # --------------------------------------------------------------------------
 # Which caught words are muted without asking?
 # Every caught word is, except the ones in is_ask. Those are muted only as part of
-# "what the hell", "oh my God" or "oh God"; anywhere else they're left in, and the app lists
+# "what the hell", "oh my God", "oh God" or "a dick" (never a name); anywhere else they're left in, and the app lists
 # them first so the person can decide.
 # --------------------------------------------------------------------------
 _GAP = r"[^\w]+"   # spaces and punctuation: "Oh, my God", "What the... hell"
-ALWAYS_MUTE = re.compile(r"\bwhat%sthe%sh+e+l+l+\b|\bo+h+%s(?:my+%s)?god\b" % (_GAP, _GAP, _GAP, _GAP), re.IGNORECASE)
+ALWAYS_MUTE = re.compile(r"\bwhat%sthe%sh+e+l+l+\b|\bo+h+%s(?:my+%s)?god\b"
+                         r"|\ba(?:\s|\.{2,}|\u2026)+d+i+c+k+\b" % (_GAP, _GAP, _GAP, _GAP), re.IGNORECASE)
 JOIN_GAP = 3.0       # a phrase can run on from the line before if it ended this recently (seconds)
 
 
@@ -1341,6 +1337,7 @@ def guess_title(video):
     name = os.path.splitext(os.path.basename(video))[0]
     name = re.sub(r"\.clean$", "", name, flags=re.I)
     name = re.sub(r"[._]+", " ", name)
+    name = re.sub(r"\s+-\s+cinejoy\b(?:\s*\(\d{1,2}\))?", "", name, flags=re.I)   # where it came from, not its name
     year = None
     m = re.search(r"[\(\[ ]((?:19|20)\d\d)(?:[\)\] ]|$)", " " + name)
     if m:
@@ -1449,7 +1446,6 @@ WORD_LABELS = [
 ]
 DEFAULT_SETTINGS = {
     "words": {rule: "mute" for rule, _, _ in WORD_LABELS},   # rule -> "mute" or "allow"
-    "dick_name": True,          # leave "Dick" (capital D) alone: it's a name
     "extra_words": [],          # more words to mute
     "whole_line": True,         # mute the whole subtitle line (False: just the word)
     "line_pad": LINE_PAD,       # extra seconds of silence around a muted line
@@ -1472,7 +1468,7 @@ def clean_settings(data):
             for k, v in given.items():
                 if k in out[key] and v in choices:
                     out[key][k] = v
-    for key in ("dick_name", "whole_line"):
+    for key in ("whole_line",):
         if isinstance(data.get(key), bool):
             out[key] = data[key]
     words = data.get("extra_words")
@@ -1525,7 +1521,7 @@ def build_pattern(words=None, add=(), skip=(), settings=None):
     if not parts:
         sys.exit("The filter is empty: nothing to mute.")
     compiled = re.compile("|".join("(?:%s)" % p for p in parts), re.IGNORECASE)
-    return ProfanityFilter(compiled, settings["dick_name"] and "dick" not in skip)
+    return ProfanityFilter(compiled)
 
 
 def censor(text, pattern, keep_holy=False):

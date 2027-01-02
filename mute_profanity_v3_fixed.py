@@ -12,7 +12,7 @@ Settings names another folder.
 It finds the swear words and silences every subtitle line that contains one. Which words
 are muted is set on the app's Settings page (saved in settings.json in Clean Cut's folder;
 see DEFAULT_SETTINGS). In the app, hell, God, Jesus, Christ, dick and cock are left in, and listed
-after the scan to decide on, unless they're in "what the hell", "oh my God", "oh God" or "a dick".
+after the scan to decide on, unless they're in "what the hell" (or who, where, how ...), "my God", "oh God" or "a dick".
 Requires ffmpeg and ffprobe.
 
 Usage:
@@ -204,12 +204,13 @@ def _kept_in(keep, i):
 # --------------------------------------------------------------------------
 # Which caught words are muted without asking?
 # Every caught word is, except the ones in is_ask. Those are muted only as part of
-# "what the hell", "oh my God", "oh God" or "a dick" (never a name); anywhere else they're left in, and the app lists
+# "what the hell" (or any other question word), "my God", "oh God" or "a dick" (never a name); anywhere else they're left in, and the app lists
 # them first so the person can decide.
 # --------------------------------------------------------------------------
 _GAP = r"[^\w]+"   # spaces and punctuation: "Oh, my God", "What the... hell"
-ALWAYS_MUTE = re.compile(r"\bwhat%sthe%sh+e+l+l+\b|\bo+h+%s(?:my+%s)?god\b"
-                         r"|\ba(?:\s|\.{2,}|\u2026)+d+i+c+k+\b" % (_GAP, _GAP, _GAP, _GAP), re.IGNORECASE)
+ALWAYS_MUTE = re.compile(r"\b(?:what|who|whom|whose|where|when|why|how|which)%sthe%sh+e+l+l+\b"
+                         r"|\b(?:o+h+|my+)%sgod\b"
+                         r"|\ba(?:\s|\.{2,}|\u2026)+d+i+c+k+\b" % (_GAP, _GAP, _GAP), re.IGNORECASE)
 JOIN_GAP = 3.0       # a phrase can run on from the line before if it ended this recently (seconds)
 
 

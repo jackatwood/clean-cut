@@ -32,7 +32,7 @@ MKV files play in VLC, IINA, Infuse, Plex and most TVs, but not in QuickTime Pla
 
 - Every swear word Clean Cut catches is muted, except **hell, God, Jesus, Christ, d\*\*k and c\*\*k**.
   Longer forms, like d\*\*khead, are always muted.
-- Hell and God are muted too when they're in **"what the hell"**, **"oh my God"** or **"oh God"**.
+- Hell and God are muted too when they're in **"what the hell"** (or who, where, when, why, how, which), **"my God"** or **"oh God"**.
   D\*\*k is muted too in **"a d\*\*k"**, which is never the name.
 - Anywhere else they're left in and listed at the very top in **blue** after the scan. Click a blue
   word to turn it **red**, and it's muted. Everything red is muted; click it to leave it in.

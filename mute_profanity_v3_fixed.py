@@ -7,7 +7,8 @@ Where the subtitles come from, in order:
   2. A subtitle file that goes with the movie (Movie.srt, Movie.en.srt, Subs/English.srt ...),
      checked against the movie's sound and lined up so the timing fits.
   3. Subtitles made from the audio on this Mac with whisper.cpp.
-The cleaned copy is saved next to the original as "<Movie Name> (cleaned).mkv".
+The cleaned copy is saved as "<Movie Name> (cleaned).mkv", next to the original unless
+Settings names another folder.
 It finds the swear words and silences every subtitle line that contains one. Which words
 are muted is set on the app's Settings page (saved in settings.json in Clean Cut's folder;
 see DEFAULT_SETTINGS). In the app, hell, God, Jesus, Christ, dick and cock are left in, and listed
@@ -1383,11 +1384,18 @@ def official_title(video):
     return fallback
 
 
-def cleaned_output_path(video, title=None, ext="mkv"):
+def output_folder(settings, video):
+    """Where the clean copy goes: the folder picked in Settings, or the movie's own folder."""
+    if settings["save_to"] == "folder":
+        return settings["save_folder"]
+    return os.path.dirname(os.path.abspath(video))
+
+
+def cleaned_output_path(video, title=None, ext="mkv", folder=None):
     title = title or official_title(video)
     safe = re.sub(r"\s*:\s*", " - ", title)
     safe = re.sub(r'[/\\?%*|"<>\x00-\x1f]', "", safe).strip(" .") or "Movie"
-    return os.path.join(os.path.dirname(os.path.abspath(video)), safe + " (cleaned)." + ext)
+    return os.path.join(folder or os.path.dirname(os.path.abspath(video)), safe + " (cleaned)." + ext)
 
 
 def parse_srt(path):
@@ -1450,6 +1458,8 @@ DEFAULT_SETTINGS = {
     "whole_line": True,         # mute the whole subtitle line (False: just the word)
     "line_pad": LINE_PAD,       # extra seconds of silence around a muted line
     "format": "mkv",            # saved file: "mkv" or "mp4"
+    "save_to": "source",        # "source": the folder the movie came from, "folder": save_folder
+    "save_folder": "",          # full path, used when save_to is "folder"
 }
 
 
@@ -1482,6 +1492,11 @@ def clean_settings(data):
         pass
     if data.get("format") in ("mkv", "mp4"):
         out["format"] = data["format"]
+    folder = data.get("save_folder")
+    if isinstance(folder, str) and os.path.isabs(folder):
+        out["save_folder"] = os.path.normpath(folder)
+        if data.get("save_to") == "folder":
+            out["save_to"] = "folder"
     return out
 
 
@@ -1611,7 +1626,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input", nargs="?", help="input movie file")
-    ap.add_argument("-o", "--output", help='output file (default: "<Movie Name> (cleaned).mkv" next to the movie)')
+    ap.add_argument("-o", "--output", help='output file (default: "<Movie Name> (cleaned).mkv" in the folder chosen in Settings, or next to the movie)')
     ap.add_argument("--list-tracks", action="store_true",
                     help="show the audio and subtitle tracks in the file and exit")
     ap.add_argument("--audio-track", type=int, default=None,
@@ -1884,7 +1899,12 @@ def main():
         full_title = "Full Movie"
         lang_tag = iso3(lang_name)
 
-        output = args.output or cleaned_output_path(args.input, ext=settings["format"])
+        output = args.output
+        if not output:
+            folder = output_folder(settings, args.input)
+            if not os.path.isdir(folder):
+                sys.exit("Can't find the folder to save in: %s. Pick another in Settings, or use -o." % folder)
+            output = cleaned_output_path(args.input, ext=settings["format"], folder=folder)
         if os.path.abspath(output) == os.path.abspath(args.input):
             sys.exit("The cleaned copy would replace the original. Pick another name with -o.")
         is_mp4 = output.lower().endswith((".mp4", ".m4v", ".mov"))

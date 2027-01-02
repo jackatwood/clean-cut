@@ -23,7 +23,7 @@ the movie's name, to IMDb's title search, so the cleaned copy gets the movie's o
 3. It scans the subtitles for swear words.
 4. It mutes them by a few simple rules, and shows you the ones it left in so you can decide (see below).
 5. Each subtitle line that contains a swear word is silenced for as long as it is on screen.
-6. A new file, `<Movie Name> (cleaned).mkv` (or `.mp4`, see Settings), is saved next to the original. The video isn't
+6. A new file, `<Movie Name> (cleaned).mkv` (or `.mp4`, see Settings), is saved next to the original, or in a folder you pick in Settings. The video isn't
    re-encoded (unless you cut scenes), so quality is unchanged and it finishes quickly.
 
 MKV files play in VLC, IINA, Infuse, Plex and most TVs, but not in QuickTime Player.
@@ -122,6 +122,7 @@ to the next movie you clean.
   silence goes around a muted line.
 - **Saved movie:** MKV (default) or MP4. The clean copy has only two subtitle tracks, Full Movie
   and Mute Context; the movie's own (uncensored) subtitle tracks are left out.
+- **Where to save it:** the same folder as the movie (default), or one folder you pick for every clean copy.
 
 Settings are kept in `~/Library/Application Support/CleanCut/settings.json`. The command line
 uses them too.

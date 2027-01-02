@@ -48,7 +48,7 @@ INSTALL_WHISPER = ("Reinstall Clean Cut from https://jackatwood.github.io/clean-
 STATE_FILE = os.path.join(APP_DIR, "server.json")
 LEAD_PAD = 0.60  # subtitle timing only says roughly when a word is spoken,
 TAIL_PAD = 0.50  # so mute a little early and a little late
-VERSION = "7.2"
+VERSION = "7.3"
 
 DEFAULT_OPTS = {"preview": False}
 ACTIVE = ("probing", "queued", "scanning", "encoding")   # working right now
@@ -173,6 +173,8 @@ class Job(object):
             "generate": self.generate,
             "gen_percent": None if self.gen_percent is None else round(self.gen_percent, 1),
             "out_name": os.path.basename(self.out_path) if self.out_path else "",
+            "out_folder": "" if not self.out_path or os.path.dirname(self.out_path) == os.path.dirname(self.path)
+                          else os.path.basename(os.path.dirname(self.out_path)) or os.path.dirname(self.out_path),
             "error": self.error,
             "detail": self.detail,
             "preview": self.preview,
@@ -567,6 +569,13 @@ def review_job(job, keep):
                 chosen[int(item[0])] = [str(w).lower() for w in item[1]][:50]
             except (TypeError, ValueError, IndexError):
                 pass
+        # Saving starts now, so use the folder Settings names now. If it's missing, the choices stay put.
+        now = core().load_settings()
+        try:
+            check_folder(core().output_folder(now, job.path))
+        except UserError as exc:
+            return exc.message + " " + exc.detail
+        job.settings.update(save_to=now["save_to"], save_folder=now["save_folder"])
         job.keep = [[r["i"], r["text"], chosen[r["i"]]] for r in job.religious
                     if chosen.get(r["i"])]
         work_out_mutes(job, core())
@@ -577,15 +586,28 @@ def review_job(job, keep):
     return ""
 
 
+def check_folder(folder):
+    """The folder the clean copy goes in is there and can be written to."""
+    if not os.path.isdir(folder):
+        raise UserError("Can't find the folder to save in.",
+                        "%s isn't there. If it's on another drive, plug it in, or pick another folder in Settings."
+                        % folder)
+    if not os.access(folder, os.W_OK):
+        raise UserError("Clean Cut can't save in that folder.",
+                        "%s doesn't allow new files. Pick another folder in Settings." % folder)
+
+
 def disk_check(job):
+    folder = core().output_folder(job.settings, job.path)
+    check_folder(folder)
     size = os.path.getsize(job.path)
     need = size * 1.05 + 300 * 1024 * 1024
-    free = shutil.disk_usage(os.path.dirname(job.path)).free
+    free = shutil.disk_usage(folder).free
     if free < need:
         raise UserError(
             "Not enough free space to save the clean copy.",
             "This movie needs about %s free and this drive has %s. "
-            "Free up some room (or move the movie to a bigger drive) and try again."
+            "Free up some room, or pick a folder on a bigger drive in Settings, and try again."
             % (human_gb(need), human_gb(free)))
 
 
@@ -596,7 +618,7 @@ def explain_failure(tail_text):
                 "Free up room about the size of the movie and try again.")
     if "permission denied" in low or "operation not permitted" in low:
         return ("macOS wouldn't let me save there.",
-                "Move the movie to a folder like Movies or Downloads and try again.")
+                "Pick another folder in Settings, like Movies or Downloads, and try again.")
     return ("Something went wrong while saving.", "")
 
 
@@ -607,7 +629,8 @@ def encode(job):
     except Exception:
         duration = 0.0
     job.stage = "Looking up the movie's name"
-    out = c.cleaned_output_path(job.path, ext=job.settings["format"])
+    out = c.cleaned_output_path(job.path, ext=job.settings["format"],
+                                folder=c.output_folder(job.settings, job.path))
     job.out_path = out
     # The movie uses the settings it was scanned with, even if they're changed meanwhile.
     snap = os.path.join(APP_DIR, "job-%s-settings.json" % job.id)
@@ -734,6 +757,8 @@ def run_job(job):
     c.watch_processes(watch)
     try:
         if not exporting:
+            # Say so now if the save folder is missing, not after a long listen.
+            check_folder(c.output_folder(c.load_settings(), job.path))
             scan(job)
             checkpoint(job)
             if job.religious and not job.opts.get("preview"):
@@ -890,6 +915,44 @@ def choose_sub_file(folder):
     return path if path.lower().endswith((".srt", ".vtt", ".ass", ".ssa")) and os.path.isfile(path) else ""
 
 
+def choose_folder(start=""):
+    """Ask for the folder clean copies go in. "" if the person cancels."""
+    start = start if os.path.isdir(start) else os.path.expanduser("~")
+    if IS_WIN:
+        try:
+            import tkinter
+            from tkinter import filedialog
+            root = tkinter.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            try:
+                got = filedialog.askdirectory(parent=root, title="Choose where to save clean movies", initialdir=start)
+            finally:
+                root.destroy()
+        except Exception:
+            return ""
+        return os.path.normpath(got) if got else ""
+    # The starting folder goes in as an argument, so any name is safe.
+    lines = [
+        'on run argv',
+        'tell current application to activate',
+        'set f to choose folder with prompt "Choose where to save clean movies" '
+        'default location (POSIX file (item 1 of argv))',
+        'return POSIX path of f',
+        'end run',
+    ]
+    args = ["osascript"]
+    for ln in lines:
+        args += ["-e", ln]
+    try:
+        r = subprocess.run(args + [start], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           universal_newlines=True)
+    except Exception:
+        return ""
+    path = r.stdout.rstrip("\n") if r.returncode == 0 else ""
+    return os.path.normpath(path) if os.path.isdir(path) else ""
+
+
 def choose_files():
     if IS_WIN:
         try:
@@ -1026,6 +1089,11 @@ class Handler(BaseHTTPRequestHandler):
                 "defaults": c.clean_settings({}),
                 "words": [{"id": r, "word": w, "note": n} for r, w, n in c.WORD_LABELS],
             })
+        if path == "/api/folder":
+            picked = choose_folder(core().load_settings()["save_folder"])
+            if picked and not os.access(picked, os.W_OK):
+                return self._json({"folder": "", "error": "Clean Cut can't save in that folder. Pick another."})
+            return self._json({"folder": picked})
         if path == "/api/review":
             err = review_job(find_job(body.get("id")), body.get("keep"))
             return self._json({"ok": not err, "error": err})
@@ -1415,6 +1483,14 @@ body.in-settings #drop, body.in-settings #listHead, body.in-settings #jobs, body
         <div><b>File type</b><small>MKV plays in VLC, IINA, Infuse, Plex and most TVs. MP4 also plays in QuickTime and on iPhone and iPad.</small></div>
         <div class="seg" id="segFormat"><button data-v="mkv">MKV</button><button data-v="mp4">MP4</button></div>
       </div>
+      <div class="row">
+        <div><b>Where to save it</b><small id="saveNote"></small></div>
+        <div class="seg" id="segSave" role="group" aria-label="Where to save it"><button data-v="source">Same folder as the movie</button><button data-v="folder">A folder I pick</button></div>
+      </div>
+      <div class="row" id="folderRow">
+        <div><b>Save folder</b><small id="folderPath" style="overflow-wrap:anywhere"></small></div>
+        <button class="btn quiet" type="button" id="pickFolder">Change folder</button>
+      </div>
     </div>
 
     <p class="reset-line"><button class="link" id="resetSettings">Reset everything to the defaults</button></p>
@@ -1752,7 +1828,7 @@ function update(n, j){
 
   var done = st === "done" && !j.nothing && !j.preview;
   n.doneNote.hidden = !done;
-  if(done) n.doneNote.textContent = "Saved next to the original as " + j.out_name + ", with two subtitle tracks: Full Movie, and Mute Context (only the muted lines)." +
+  if(done) n.doneNote.textContent = "Saved " + (j.out_folder ? "in the folder \u201c" + j.out_folder + "\u201d" : "next to the original") + " as " + j.out_name + ", with two subtitle tracks: Full Movie, and Mute Context (only the muted lines)." +
     ((j.cuts || []).length ? " " + plural(j.cuts.length, "scene", "scenes") + " cut, " + secs(j.cuts.reduce(function(t, c){ return t + c[1] - c[0]; }, 0)) + " removed." : "");
 
   var hasLines = (j.lines || []).length > 0 && (st === "done" || working);
@@ -1797,6 +1873,10 @@ function paintAll(){
   $("#extraWords").value = SET.extra_words.join(", ");
   paintSeg($("#segLine"), SET.whole_line ? "line" : "word");
   paintSeg($("#segFormat"), SET.format);
+  var own = SET.save_to === "folder";
+  paintSeg($("#segSave"), SET.save_to);
+  $("#saveNote").textContent = own ? "Every clean copy goes in the folder you picked." : "The clean copy goes back where the movie came from.";
+  $("#folderRow").hidden = !own; $("#folderPath").textContent = SET.save_folder;
   $("#linePad").value = SET.line_pad; $("#padOut").textContent = Number(SET.line_pad).toFixed(2) + " s";
   $("#padRow").hidden = !SET.whole_line;
 }
@@ -1834,6 +1914,20 @@ $("#extraWords").addEventListener("input", function(){ SET.extra_words = this.va
 $("#extraWords").addEventListener("change", function(){ setTimeout(function(){ $("#extraWords").value = SET.extra_words.join(", "); }, 500); });
 [].forEach.call($("#segLine").children, function(b){ b.addEventListener("click", function(){ SET.whole_line = b.dataset.v === "line"; paintAll(); queueSave(); }); });
 [].forEach.call($("#segFormat").children, function(b){ b.addEventListener("click", function(){ SET.format = b.dataset.v; paintAll(); queueSave(); }); });
+function pickFolder(){
+  var all = [].slice.call($("#segSave").children).concat($("#pickFolder"));
+  all.forEach(function(b){ b.disabled = true; });
+  api("/api/folder", {}).then(function(r){
+    if(r.error) toast(r.error, true);
+    if(r.folder){ SET.save_folder = r.folder; SET.save_to = "folder"; paintAll(); queueSave(); }
+  }).catch(function(){ toast("Couldn't open the folder picker.", true); })
+    .then(function(){ all.forEach(function(b){ b.disabled = false; }); });
+}
+$("#pickFolder").addEventListener("click", pickFolder);
+[].forEach.call($("#segSave").children, function(b){ b.addEventListener("click", function(){
+  if(b.dataset.v === "folder" && !SET.save_folder) return pickFolder();
+  SET.save_to = b.dataset.v; paintAll(); queueSave();
+}); });
 $("#linePad").addEventListener("input", function(){ SET.line_pad = Number(this.value); $("#padOut").textContent = SET.line_pad.toFixed(2) + " s"; queueSave(); });
 $("#resetSettings").addEventListener("click", function(){ SET = JSON.parse(JSON.stringify(SETDEF)); paintAll(); queueSave(); });
 
